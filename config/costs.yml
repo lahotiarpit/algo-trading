@@ -1,0 +1,16 @@
+# Transaction-cost model for NSE equity DELIVERY trades (README §22).
+# Rates change. VERIFY against the broker's current charge list before relying on
+# backtest results, and bump `as_of` when you update them.
+as_of: 2026-12-01
+equity_delivery:
+  brokerage_pct: 0.0            # % of turnover per side (Zerodha delivery: zero brokerage)
+  brokerage_cap_inr: 0.0
+  stt_pct: 0.1                  # securities transaction tax, buy and sell
+  exchange_txn_pct: 0.00297     # NSE transaction charge
+  sebi_pct: 0.0001              # SEBI turnover fee
+  stamp_duty_buy_pct: 0.015     # buy side only
+  gst_pct: 18.0                 # on brokerage + exchange + SEBI charges
+  dp_charge_per_sell_inr: 15.93 # depository charge per scrip sold (incl. GST)
+execution:
+  slippage_bps: 10              # adverse slippage per side on every fill
+  max_adv_participation_pct: 2  # cap position value at this % of 20-day average traded value

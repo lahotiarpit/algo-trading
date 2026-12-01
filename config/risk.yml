@@ -1,0 +1,15 @@
+# Deterministic risk policy (README §25). AI agents can never override these.
+capital_inr: 1000000
+risk_per_trade_pct: 0.5
+max_daily_loss_pct: 1.5
+max_strategy_loss_pct: 1.0
+max_open_positions: 5
+max_sector_exposure_pct: 30
+max_single_position_pct: 20
+max_total_exposure_pct: 100
+max_order_attempts: 3
+max_signal_age_minutes: 15
+max_slippage_pct: 0.15
+max_orders_per_minute: 10
+stale_data_seconds: 10
+require_manual_approval: true

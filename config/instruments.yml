@@ -1,0 +1,11 @@
+# Active universe (README §12). Populated by instrument sync once Kite is connected.
+universe:
+  - name: NIFTY200
+    exchange: NSE
+  - name: FNO_UNDERLYINGS
+    exchange: NFO
+benchmark: NIFTY 50
+subscription_modes:
+  full: positions_and_candidates
+  quote: scanner_universe
+  ltp: watchlists

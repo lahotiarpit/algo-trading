@@ -1,0 +1,11 @@
+# Point-in-time, rules-based trading universe (README §22: avoid survivorship bias).
+# Rebuilt from stored candles only, so it can be reproduced for any past date.
+LIQUID200:
+  pool: NSE_EQ_ALL          # all listed common stocks (from instrument sync)
+  size: 200
+  enter_within_rank: 160    # a non-member joins only when ranked this high...
+  keep_until_rank: 240      # ...and a member stays until it falls below this (limits churn)
+  lookback_sessions: 126    # ~6 months of median daily traded value (close x volume)
+  min_coverage: 0.9         # must have traded on at least 90% of those sessions
+  rebalance: monthly        # first NIFTY 50 session of each month; uses data BEFORE that session
+  start: 2017-07-01

@@ -1,0 +1,24 @@
+# Backtest and walk-forward settings for vcp_positional_v1 (README §22, §23).
+initial_capital_inr: 1000000
+universe: LIQUID200       # point-in-time (config/universe.yml); null = today's NIFTY200+F&O (survivorship-biased)
+start: 2018-01-01             # first signal date (needs ~1 year of warm-up data before it)
+holdout_months: 12            # most recent data kept untouched until strategy selection is done
+
+strategy:                     # trading rules layered on top of the scanner's eligibility
+  min_score: 70               # only scanner-eligible stocks scoring at least this
+  entry_validity_days: 5      # buy-stop at the pivot stays live this many sessions
+  max_chase_pct: 3.0          # skip if the open is more than this % above the pivot (no chasing)
+  max_stop_pct: 8.0           # skip setups whose stop (last contraction low) is further than this
+  exit_ma: 50                 # exit next open after a close below this SMA (20 or 50)
+  max_hold_days: 120          # time stop
+  breakeven_at_r: null        # move the stop to entry after this many R of profit (null = off)
+
+walk_forward:
+  train_years: 3
+  test_years: 1
+  min_train_trades: 30        # a parameter set needs at least this many trades to be selectable
+  select_by: sharpe
+  grid:
+    min_score: [60, 70, 80]
+    exit_ma: [20, 50]
+    max_stop_pct: [6.0, 8.0]

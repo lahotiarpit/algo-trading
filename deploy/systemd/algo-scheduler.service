@@ -1,0 +1,23 @@
+# systemd unit for the Azure VM (README §4, §32). Adjust User and paths to the VM.
+# Install:  sudo cp deploy/systemd/algo-scheduler.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now algo-scheduler
+# Note: the Kite token store uses the OS keyring; on a headless VM use Azure Key Vault
+# (README §33) instead of the macOS Keychain before relying on this unit.
+[Unit]
+Description=Algo trading scheduler (jobs + paper runner + alerts)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azureuser
+WorkingDirectory=/home/azureuser/trading-platform
+ExecStart=/home/azureuser/trading-platform/.venv/bin/python -m services.scheduler.scheduler run
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

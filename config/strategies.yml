@@ -1,0 +1,23 @@
+vcp_positional_v1:
+  enabled: true
+  timeframe: day
+  feature_version: daily_v1
+  max_below_52w_high_pct: 15
+  min_contractions: 2
+  lookback_bars: 130          # ~6 months to look for the base
+  pivot_window: 3             # swing high = highest of +/-3 sessions
+  min_depth_pct: 1.5          # shallower pullbacks are merged, not counted
+  min_base_bars: 15
+  tight_depth_pct: 3.0
+  loose_depth_pct: 15.0
+  max_open_gaps: 0
+  universes: [NIFTY200, FNO_UNDERLYINGS]
+  atr_stop_multiplier: 2.0
+  entry_validity_minutes: 15
+  decay_points_per_minute: 0.8
+  weights:
+    moving_average_structure: 25
+    contraction_quality: 25
+    relative_strength: 20
+    volume_contraction: 15
+    breakout_proximity: 15

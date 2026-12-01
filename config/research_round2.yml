@@ -1,0 +1,72 @@
+# Pre-registered research round 2 (written BEFORE any round-2 results were seen).
+# Motivation from round 1: momentum + regime filter (H2) had the best risk-adjusted result
+# but failed on drawdown (-30.4%) and Sharpe margin. Round 2 tests drawdown control and a
+# momentum/low-volatility blend. Success criteria are IDENTICAL to round 1.
+# Hypotheses tested so far across rounds: round 1 = 4, round 2 = 3 (7 total) + VCP v1.
+round: 2
+registered_on: 2026-12-01
+universe: LIQUID200
+start: 2018-01-01
+holdout_months: 12
+initial_capital_inr: 1000000
+rebalance: monthly
+
+common:
+  skip_days: 21
+  keep_rank_multiple: 2.0
+  min_history_days: 273
+  vol_window: 63                 # trailing sessions used to estimate the target basket's volatility
+  resize_band: 0.25              # with a vol target, resize a holding only when 25% off its target value
+
+walk_forward:
+  train_years: 3
+  test_years: 1
+  select_by: sharpe
+
+hypotheses:
+  H0_equal_weight:               # benchmark (same as round 1)
+    rule: equal_weight
+    grid: {}
+  REF_H2_momentum_regime:        # round-1 reference, NOT re-judged
+    rule: momentum
+    regime_filter: true
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H5_momentum_regime_voltarget:
+    rule: momentum
+    regime_filter: true
+    target_vol: 0.15             # annualised; exposure = min(1, 15% / estimated basket volatility)
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H6_momentum_lowvol_blend:
+    rule: momentum_lowvol_blend  # percentile(momentum) + percentile(low volatility), among members
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H7_blend_regime:
+    rule: momentum_lowvol_blend
+    regime_filter: true
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+
+success_criteria:                # unchanged from round 1
+  beat_equal_weight_sharpe_by: 0.2
+  min_cagr_over_equal_weight_pct: 2.0
+  max_drawdown_pct_no_worse_than: -30
+  positive_test_years_min: 3
+
+# ---------------------------------------------------------------------------
+# AMENDMENT (recorded BEFORE the holdout was run)
+# ---------------------------------------------------------------------------
+# On 2026-12-01, AFTER seeing round-2 walk-forward results, the user decided to accept
+# "about the same return with lower risk" for H6_momentum_lowvol_blend, which had failed only
+# min_cagr_over_equal_weight_pct (+1.7 vs +2.0). This is a criteria change made after seeing
+# results, NOT a pass under the original rules. H6 alone goes to the one-time holdout.
+amendments:
+  - date: 2026-12-01
+    decided_by: user
+    hypothesis: H6_momentum_lowvol_blend
+    reason: accept equal-weight-like return with lower risk (higher Sharpe, smaller drawdown)
+holdout:
+  hypothesis: H6_momentum_lowvol_blend
+  parameter_selection: train on the 3 years before holdout start, choose by sharpe (same as walk-forward)
+  end: 2026-11-30                # last session completed for every stock when data was loaded
+  pass_criteria:                 # H6 vs H0 equal-weight over the holdout window
+    sharpe_at_least_equal_weight: true
+    max_drawdown_no_worse_than_equal_weight: true
+    cagr_not_below_equal_weight_by_more_than_pct: 2.0

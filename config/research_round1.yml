@@ -1,0 +1,44 @@
+# Pre-registered research plan (written BEFORE any results were seen).
+# Every hypothesis and grid point below is tested and reported, including failures.
+# Changing this file after seeing results means a new research round: bump `round`.
+round: 1
+registered_on: 2026-12-01
+universe: LIQUID200              # point-in-time (config/universe.yml)
+start: 2018-01-01
+holdout_months: 12               # same untouched holdout as the VCP work
+initial_capital_inr: 1000000
+rebalance: monthly               # first session of each month; decide on the previous close, trade at the open
+
+common:
+  skip_days: 21                  # momentum skips the most recent month (short-term reversal)
+  keep_rank_multiple: 2.0        # a holding is kept while ranked within N * this (limits turnover)
+  min_history_days: 273          # 252 + 21: enough data for the longest lookback
+
+walk_forward:
+  train_years: 3
+  test_years: 1
+  select_by: sharpe
+
+hypotheses:
+  H0_equal_weight:               # benchmark: own every universe member equally
+    rule: equal_weight
+    grid: {}
+  H1_momentum:
+    rule: momentum
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H2_momentum_regime:
+    rule: momentum
+    regime_filter: true          # cash when NIFTY 50 closes below its 200-day SMA at decision time
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H3_vol_adjusted_momentum:
+    rule: vol_adjusted_momentum
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+  H4_low_volatility:
+    rule: low_volatility
+    grid: {top_n: [10, 20, 30], lookback: [126, 252]}
+
+success_criteria:                # judged on the stitched out-of-sample walk-forward
+  beat_equal_weight_sharpe_by: 0.2
+  min_cagr_over_equal_weight_pct: 2.0
+  max_drawdown_pct_no_worse_than: -30
+  positive_test_years_min: 3     # out of the walk-forward test years

@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:5432:5432"   # localhost only, never public
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [trading]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"   # localhost only, never public
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks: [trading]
+
+  mlflow:
+    build: ./services/mlflow
+    restart: unless-stopped
+    # Uses its own "mlflow" database (created by sql/002_mlflow_database.sql).
+    # Artifacts are uploaded through the server (mlflow-artifacts:/), so clients on the
+    # host or in other containers never need direct access to /mlartifacts.
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/mlflow
+      --serve-artifacts
+      --artifacts-destination /mlartifacts
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - mlflow_artifacts:/mlartifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [trading]
+
+  # Application services are enabled with `--profile app` once implemented.
+  market-data:
+    profiles: ["app"]
+    build: ./services/market_data
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [trading]
+
+  dashboard:
+    profiles: ["app"]
+    build: ./services/dashboard
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [trading]
+
+networks:
+  trading:
+
+volumes:
+  postgres_data:
+  redis_data:
+  mlflow_artifacts:

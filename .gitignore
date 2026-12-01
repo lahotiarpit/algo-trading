@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/*
+!logs/.gitkeep
+mlruns/
+mlartifacts/
+.DS_Store
+*.egg-info/
+data/
