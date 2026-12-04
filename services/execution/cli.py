@@ -6,6 +6,9 @@
     .venv/bin/python -m services.execution.cli reject 12 --by <your-name> --reason "earnings next week"
     .venv/bin/python -m services.execution.cli history 12             # full audit trail
 
+You can also approve/reject from Telegram (buttons on each new-candidate alert, or
+/approve 12, /reject 12 <reason>, /list); see services.alerts.commands.
+
 Approving only marks a candidate MANUALLY_APPROVED. Orders are placed by the paper
 runner, which re-runs every risk check and kill switch at that moment.
 """
@@ -19,7 +22,7 @@ import yaml
 
 from services.backtester.strategy import StrategyParams
 from services.execution.candidates import create_from_scan
-from services.execution.state_machine import IllegalTransition, transition
+from services.execution.approvals import decide
 from services.risk_engine.risk import RiskConfig
 from shared.utils.settings import ROOT
 
@@ -85,16 +88,9 @@ def main() -> int:
             return 0
 
         if args.cmd in ("approve", "reject"):
-            to = "MANUALLY_APPROVED" if args.cmd == "approve" else "REJECTED"
-            try:
-                with conn.transaction():
-                    transition(cur, "candidate", args.id, to, f"user:{args.by}",
-                               {"reason": args.reason} if args.reason else None, expected="RISK_APPROVED")
-            except (IllegalTransition, KeyError) as exc:
-                print(f"Not changed: {exc}", file=sys.stderr)
-                return 1
-            print(f"Candidate {args.id} -> {to} (by {args.by})")
-            return 0
+            ok, msg = decide(conn, args.id, args.cmd == "approve", f"user:{args.by}", args.reason)
+            print(msg, file=sys.stdout if ok else sys.stderr)
+            return 0 if ok else 1
 
         if args.cmd == "history":
             cur.execute("""SELECT (event_at AT TIME ZONE 'Asia/Kolkata')::timestamp(0), entity, entity_id,

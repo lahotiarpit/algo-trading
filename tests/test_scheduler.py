@@ -140,7 +140,7 @@ def test_supervisor_windows_crash_backoff_and_stop(sched):
     morning = at(*WED, 9, 5)
     s.tick(morning)
     names = sorted(p.cmd[2] for p in spawner.procs)
-    assert names == ["services.alerts.telegram", "services.execution.paper_runner"]
+    assert names == ["services.alerts.telegram", "services.execution.paper_runner", "services.us.daily"]
     runner_proc = next(p for p in spawner.procs if "paper_runner" in p.cmd[2])
     runner_proc.rc = 1                                           # crash
     s.tick(morning + timedelta(seconds=20))
@@ -159,7 +159,7 @@ def test_runner_not_started_without_token_and_reminder_sent(sched):
     s.jobs = ()
     token["ok"] = False
     s.tick(at(*WED, 9, 5))
-    assert [p.cmd[2] for p in spawner.procs] == ["services.alerts.telegram"]
+    assert [p.cmd[2] for p in spawner.procs] == ["services.alerts.telegram", "services.us.daily"]
     assert q(conn, "SELECT kind FROM alert_outbox") == [("reminder",)]
 
 

@@ -1,0 +1,13 @@
+# US equities via Tiingo end-of-day data (services.us). Key: TIINGO_API_KEY in .env.
+benchmark: SPY                      # relative strength is measured against this
+universes:                          # all are downloaded and scanned together, as one pool
+  NASDAQ100: config/us_nasdaq100.csv
+  SP100: config/us_sp100.csv
+start: 2005-01-01                   # history fetched on the first download (one request either way)
+rate_limit:                         # Tiingo free tier; raise these only if your plan allows more
+  per_hour: 50
+  per_day: 1000
+paper:                              # risk limits come from config/risk.yml, trade rules from config/backtest.yml
+  capital_usd: 10000
+  slippage_bps: 5                   # against you on every fill
+  sell_fee_bps: 0.3                 # approximate SEC/FINRA fees on sales; VERIFY before relying on it

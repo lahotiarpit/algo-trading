@@ -55,6 +55,7 @@ SERVICES: tuple[Service, ...] = (
     Service("telegram_alerts", (PY, "-m", "services.alerts.telegram", "run")),
     Service("paper_runner", (PY, "-m", "services.execution.paper_runner"),
             start=time(9, 0), stop=time(16, 0), days="weekdays", needs_token=True),
+    Service("us_daily", (PY, "-m", "services.us.daily")),      # its own process: can take hours, must not block JOBS
 )
 
 TOKEN_REMINDER_FROM, TOKEN_REMINDER_UNTIL = time(8, 30), time(15, 30)
