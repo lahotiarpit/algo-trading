@@ -12,11 +12,11 @@ Messages are Telegram HTML. Nothing here sends; see services.alerts.telegram.
 from __future__ import annotations
 
 import html
+import json
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 DISCLAIMER = "<i>Rule-based paper-trading signal, not investment advice.</i>"
-CLI = ".venv/bin/python -m services.execution.cli"
 
 
 def _e(x) -> str:
@@ -40,9 +40,15 @@ def _cursor(cur, source: str) -> int:
     return start
 
 
-def _enqueue(cur, kind: str, key: str, body: str) -> None:
-    cur.execute("INSERT INTO alert_outbox (kind, dedupe_key, body) VALUES (%s, %s, %s) "
-                "ON CONFLICT (dedupe_key) DO NOTHING", (kind, key, body))
+def _enqueue(cur, kind: str, key: str, body: str, markup: dict | None = None) -> None:
+    cur.execute("INSERT INTO alert_outbox (kind, dedupe_key, body, reply_markup) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (dedupe_key) DO NOTHING", (kind, key, body, json.dumps(markup) if markup else None))
+
+
+def decision_buttons(cid: int | str) -> dict:
+    """Telegram inline keyboard: Approve / Reject for one candidate (handled by services.alerts.commands)."""
+    return {"inline_keyboard": [[{"text": "✅ Approve", "callback_data": f"approve:{cid}"},
+                                 {"text": "✖️ Reject", "callback_data": f"reject:{cid}"}]]}
 
 
 def candidate_details(cur, cid: int) -> dict:
@@ -75,8 +81,7 @@ def format_candidate_event(cur, to_state: str, cid: int, detail: dict) -> tuple[
             f"Buy-stop {float(c['entry_low']):,.2f}, no higher than {float(c['entry_high']):,.2f}\n"
             f"Stop {float(c['stop']):,.2f} · Qty {c['qty']} · worst-case risk {_money(risk)}\n"
             f"Expires {exp} IST\n\n"
-            f"Approve: <code>{CLI} approve {c['id']} --by YOUR_NAME</code>\n"
-            f"Reject: <code>{CLI} reject {c['id']} --by YOUR_NAME --reason \"...\"</code>\n\n{DISCLAIMER}")
+            f"Tap a button below, or send /approve {c['id']} or /reject {c['id']} &lt;reason&gt;\n\n{DISCLAIMER}")
     if to_state == "POSITION_OPEN" and "qty" in detail:
         q, avg = fills_summary(cur, cid, "ENTRY")
         return "fill", (f"✅ <b>Paper entry filled: {sym}</b> (#{c['id']})\n"
@@ -100,6 +105,9 @@ def format_candidate_event(cur, to_state: str, cid: int, detail: dict) -> tuple[
                             f"until reconciliation resolves it.")
     if to_state in ("EXPIRED", "REJECTED") and detail.get("violations") is None and "reason" not in detail:
         return "info", f"⏱ Candidate #{c['id']} {sym}: {to_state.lower()}."
+    if to_state == "CANCELLED" and detail.get("reason") == "STOP_BREACHED_BEFORE_ENTRY":
+        px = f" (price {float(detail['price']):,.2f} ≤ stop {float(detail['stop']):,.2f})" if "price" in detail else ""
+        return "info", f"✖️ Candidate #{c['id']} {sym} cancelled: price hit the stop before entry{px}."
     if to_state == "REJECTED" and "reason" in detail:
         return "info", f"✖️ Candidate #{c['id']} {sym} rejected: {_e(detail['reason'])}"
     return None
@@ -118,7 +126,8 @@ def collect(conn) -> int:
             if entity == "candidate":
                 msg = format_candidate_event(cur, to, entity_id, detail or {})
             if msg:
-                _enqueue(cur, msg[0], f"order_event:{eid}", msg[1])
+                markup = decision_buttons(entity_id) if entity == "candidate" and to == "RISK_APPROVED" else None
+                _enqueue(cur, msg[0], f"order_event:{eid}", msg[1], markup)
                 n += 1
         if events:
             cur.execute("UPDATE alert_cursor SET last_id = %s WHERE source = 'order_event'", (events[-1][0],))
@@ -138,7 +147,7 @@ def collect(conn) -> int:
     return n
 
 
-def enqueue_text(conn, kind: str, key: str, body: str) -> None:
+def enqueue_text(conn, kind: str, key: str, body: str, markup: dict | None = None) -> None:
     """For ad-hoc producers (e.g. the daily scan summary)."""
     with conn.cursor() as cur:
-        _enqueue(cur, kind, key, body)
+        _enqueue(cur, kind, key, body, markup)

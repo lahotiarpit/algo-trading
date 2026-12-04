@@ -6,7 +6,9 @@ any message, then run `find-chat` and put TELEGRAM_CHAT_ID in .env.
     .venv/bin/python -m services.alerts.telegram find-chat     # shows chats that messaged the bot
     .venv/bin/python -m services.alerts.telegram test          # sends a test message
     .venv/bin/python -m services.alerts.telegram once          # collect events + send pending, then exit
-    .venv/bin/python -m services.alerts.telegram run           # keep doing that every 15 seconds
+    .venv/bin/python -m services.alerts.telegram run           # keep doing that every 15 seconds, and
+                                                               # handle Approve/Reject taps and /commands
+                                                               # from TELEGRAM_CHAT_ID (services.alerts.commands)
 
 The bot token is a secret: it is read from the environment, never printed, and scrubbed
 from any error text. Delivery failures are retried and never affect trading.
@@ -20,6 +22,7 @@ import time
 
 import requests
 
+from services.alerts.commands import poll
 from services.alerts.outbox import collect
 
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -41,9 +44,10 @@ class Telegram:
     def _scrub(self, text: str) -> str:
         return text.replace(self._token, "<token>")
 
-    def _call(self, method: str, payload: dict) -> dict:
+    def _call(self, method: str, payload: dict, timeout: float | None = None) -> dict:
         try:
-            r = self._http.post(API.format(token=self._token, method=method), json=payload, timeout=self.timeout)
+            r = self._http.post(API.format(token=self._token, method=method), json=payload,
+                                timeout=timeout or self.timeout)
             data = r.json()
         except Exception as exc:  # noqa: BLE001 - requests errors include the URL (and so the token)
             raise TelegramError(self._scrub(f"{type(exc).__name__}: {exc}")[:300]) from None
@@ -53,11 +57,29 @@ class Telegram:
                                             + (f" (retry after {retry}s)" if retry else "")))
         return data["result"]
 
-    def send(self, text: str) -> None:
+    def send(self, text: str, reply_markup: dict | None = None) -> None:
         if not self.chat_id:
             raise TelegramError("TELEGRAM_CHAT_ID is not set in .env (run find-chat)")
-        self._call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
-                                   "disable_web_page_preview": True})
+        payload = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self._call("sendMessage", payload)
+
+    def get_updates(self, offset: int | None, wait: int = 0) -> list[dict]:
+        payload = {"timeout": int(wait), "allowed_updates": ["message", "callback_query"]}
+        if offset:
+            payload["offset"] = offset
+        return self._call("getUpdates", payload, timeout=wait + 10)
+
+    def answer_callback(self, callback_id: str, text: str) -> None:
+        self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+
+    def clear_buttons(self, message_id: int) -> None:
+        try:
+            self._call("editMessageReplyMarkup", {"chat_id": self.chat_id, "message_id": message_id,
+                                                  "reply_markup": {"inline_keyboard": []}})
+        except TelegramError:
+            pass  # already cleared / message too old: harmless
 
     def recent_chats(self) -> list[dict]:
         seen = {}
@@ -73,12 +95,12 @@ def dispatch(conn, tg: Telegram, limit: int = 20) -> tuple[int, int]:
     """Send pending outbox messages oldest first. Returns (sent, failed)."""
     sent = failed = 0
     with conn.cursor() as cur:
-        cur.execute("SELECT id, body FROM alert_outbox WHERE sent_at IS NULL AND attempts < %s "
+        cur.execute("SELECT id, body, reply_markup FROM alert_outbox WHERE sent_at IS NULL AND attempts < %s "
                     "ORDER BY id LIMIT %s", (MAX_ATTEMPTS, limit))
         pending = cur.fetchall()
-    for aid, body in pending:
+    for aid, body, markup in pending:
         try:
-            tg.send(body)
+            tg.send(body, markup)
         except TelegramError as exc:
             failed += 1
             with conn.cursor() as cur:
@@ -98,6 +120,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Telegram alerts")
     ap.add_argument("cmd", choices=["find-chat", "test", "once", "run"])
     ap.add_argument("--interval", type=float, default=15.0)
+    ap.add_argument("--no-commands", action="store_true", help="send alerts only; ignore chat commands")
     args = ap.parse_args()
 
     from shared.utils.settings import database_url, load_env  # noqa: PLC0415
@@ -134,7 +157,15 @@ def main() -> int:
                     print(f"{time.strftime('%H:%M:%S')} queued {queued}, sent {sent}, failed {failed}", flush=True)
                 if args.cmd == "once":
                     return 0 if not failed else 1
-                time.sleep(args.interval)
+                if args.no_commands or not tg.chat_id:
+                    time.sleep(args.interval)
+                    continue
+                try:   # long-poll for your commands/button taps; returns early when one arrives
+                    for what in poll(conn, tg, str(tg.chat_id), wait=int(args.interval)):
+                        print(f"{time.strftime('%H:%M:%S')} {what}", flush=True)
+                except TelegramError as exc:
+                    print(f"{time.strftime('%H:%M:%S')} updates unavailable: {exc}", flush=True)
+                    time.sleep(args.interval)
     except TelegramError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
