@@ -65,6 +65,8 @@ def main() -> int:
             print(f"Scan {stats['scan_date']}: {stats['considered']} eligible >= min score, "
                   f"{stats['created']} new candidates")
             print("  risk-approved (awaiting your approval):", ", ".join(stats["approved"]) or "none")
+            if stats["already_active"]:
+                print("  skipped, already held or planned:", ", ".join(stats["already_active"]))
             for sym, why in stats["rejected"].items():
                 print(f"  rejected {sym}: {', '.join(why)}")
             return 0

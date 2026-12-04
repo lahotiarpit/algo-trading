@@ -194,3 +194,29 @@ def test_live_mode_refused_and_illegal_transitions(setup):
     approve(conn, cid)
     with pytest.raises(IllegalTransition):
         approve(conn, cid)   # can't approve twice
+
+
+def test_next_scan_skips_stocks_held_or_planned_and_sends_no_alert(setup):
+    from services.alerts.outbox import collect
+    conn, _, _, _, cid, _ = setup
+    collect(conn)                                                    # alerts start from here
+
+    def scan(d):
+        conn.execute("""INSERT INTO scan_result (scan_date, strategy, instrument_token, eligible, score, components,
+                        failed_rules, feature_version, config_hash) SELECT %s, strategy, instrument_token, eligible, score,
+                        components, failed_rules, feature_version, config_hash FROM scan_result WHERE scan_date = %s""", (d, SCAN))
+        stats = create_from_scan(conn, d, StrategyParams(), RiskConfig(), 1_000_000)
+        return stats["created"], stats["already_active"], collect(conn)
+
+    assert scan(date(2026, 12, 2)) == (0, ["TESTCO"], 0)             # still waiting for approval
+    conn.execute("UPDATE trade_candidate SET status = 'POSITION_OPEN'")
+    assert scan(date(2026, 12, 10)) == (0, ["TESTCO"], 0)            # held, long after the plan's expiry date
+    conn.execute("UPDATE trade_candidate SET status = 'CLOSED'")
+    assert scan(date(2026, 12, 11)) == (1, [], 1)                    # sold: a new setup is new again
+
+
+def test_plan_expiring_at_this_close_does_not_hide_a_fresh_setup(setup):
+    conn = setup[0]
+    last = date(2026, 12, 8)                                         # the 1 Dec plan's fifth and last session
+    conn.execute("UPDATE scan_result SET scan_date = %s", (last,))
+    assert create_from_scan(conn, last, StrategyParams(), RiskConfig(), 1_000_000)["created"] == 1

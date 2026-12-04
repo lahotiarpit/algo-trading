@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from services.backtester.strategy import StrategyParams
-from services.execution.state_machine import transition
+from services.execution.state_machine import TERMINAL_CANDIDATE, transition
 from services.risk_engine.risk import RiskConfig, position_size
 from services.scanner.vcp import STRATEGY
 
@@ -44,8 +44,18 @@ def create_from_scan(conn, scan_date: date, params: StrategyParams, risk: RiskCo
                        WHERE s.scan_date = %s AND s.strategy = %s AND s.eligible AND s.score >= %s
                        ORDER BY s.score DESC""", (scan_date, STRATEGY, params.min_score))
         rows = cur.fetchall()
+        # Already in play: held, or planned/ordered and still valid after this scan's close. A plan that
+        # expired at this close hasn't been marked EXPIRED yet, and must not hide a fresh setup.
+        cur.execute("""SELECT instrument_token FROM position WHERE broker_mode = 'paper' AND quantity <> 0
+                       UNION SELECT instrument_token FROM trade_candidate
+                       WHERE status <> ALL(%s) AND NOT (status = ANY(%s) AND expires_at <= %s)""",
+                    (list(TERMINAL_CANDIDATE), ["PROPOSED", "RISK_APPROVED", "MANUALLY_APPROVED", "OPEN"],
+                     session_close(scan_date)))
+        busy = {t for (t,) in cur.fetchall()}
     sized_risk = replace(risk, capital_inr=equity)
-    stats = {"scan_date": str(scan_date), "considered": len(rows), "created": 0, "approved": [], "rejected": {}}
+    stats = {"scan_date": str(scan_date), "considered": len(rows), "created": 0, "approved": [], "rejected": {},
+             "already_active": [r[4] for r in rows if r[0] in busy]}
+    rows = [r for r in rows if r[0] not in busy]
     for token, score, comp, sector, symbol in rows:
         pivot, stop = comp.get("pivot_price"), comp.get("last_contraction_low")
         reasons = []
