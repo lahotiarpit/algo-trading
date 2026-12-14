@@ -1,0 +1,46 @@
+# Short-term pullback in an uptrend (Connors & Alvarez, "Short Term Trading Strategies That Work", 2008;
+# short-term reversal: Jegadeesh 1990). Written BEFORE any result was seen (2026-12-14). Not tuned afterwards.
+registered_on: 2026-12-14
+question: After delivery charges and slippage, does buying 2-day oversold stocks in long-term uptrends beat holding the universe?
+
+universe: LIQUID200                # point-in-time: monthly top-200 by traded value (no survivorship bias)
+start: 2018-01-01
+research_end: 2025-11-29           # same research window as rounds 1-2 (the year after it was the old holdout)
+initial_capital_inr: 1000000
+
+rules:
+  setup_at_close:                  # evaluated on day t's close; all must hold
+    - stock is a LIQUID200 member on day t
+    - at least 200 sessions of history; close > 200-day simple average
+    - RSI(2) (Wilder) < rsi_entry
+  ranking: lowest RSI(2) first, ties broken by higher 20-day average traded value
+  entry: next session open, plus slippage (no chasing rule, as Connors buys the weakness)
+  exit_at_close:                   # checked each close; sell at the next session's open
+    sma5: close > 5-day simple average
+    rsi70: RSI(2) > 70
+  time_stop_sessions: 10           # still held after 10 sessions: sell next open
+  price_stop: none                 # as in the book; reported: worst trade and max drawdown
+  positions: max 10, each sized to 10% of equity at the previous close; no averaging down;
+    no new entry in a stock already held; position value capped at 2% of its 20-day average traded value
+  data_gap: a held stock with no price for 5 sessions is sold at its last close minus 10%
+
+grid:                              # chosen on each 3-year training window by Sharpe (walk-forward)
+  rsi_entry: [5, 10]
+  exit: [sma5, rsi70]
+
+costs: config/costs.yml equity_delivery (STT 0.1% each side, stamp, exchange, GST, DP) + 10 bps slippage per side
+
+walk_forward: {train_years: 3, test_years: 1, select_by: sharpe}   # test years 2021..2025, stitched
+
+benchmark: H0 equal-weight LIQUID200 (same code and costs as rounds 1-2); NIFTY 50 buy and hold also reported
+
+success_criteria:                  # identical to research rounds 1-2
+  beat_equal_weight_sharpe_by: 0.2
+  min_cagr_over_equal_weight_pct: 2.0
+  max_drawdown_pct_no_worse_than: -30
+  positive_test_years_min: 3
+
+final_check: >-
+  Only if the walk-forward passes: one run on 2025-12-01..latest with the settings the last fold chose.
+  That year was the holdout of an earlier hypothesis (H6), so market behaviour in it has been seen; it is still
+  unseen by THIS rule, but the evidence is weaker than a fresh holdout. Forward paper trading is the real test.

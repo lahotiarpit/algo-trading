@@ -59,8 +59,8 @@ def _decide(conn, chat_id: str, sid: str, approve: bool, reason: str | None) -> 
         ok, msg = us_paper.decide(conn, int(sid[2:]), approve, f"telegram:{chat_id}", reason)
         if not ok:
             return f"⚠️ {html.escape(msg)}"
-        return (f"✅ US candidate #{sid} approved. It can be bought from the next US session that opens after now; "
-                f"you'll get the result after that session closes." if approve
+        return (f"✅ US candidate #{sid} approved. It will be bought in the Moomoo paper account if the price "
+                f"reaches its trigger during US hours; you'll get a message when it fills." if approve
                 else f"✖️ US candidate #{sid} rejected: {html.escape(reason or '')}")
     cid = int(sid)
     ok, msg = decide(conn, cid, approve, f"telegram:{chat_id}", reason)

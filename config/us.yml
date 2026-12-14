@@ -9,5 +9,11 @@ rate_limit:                         # Tiingo free tier; raise these only if your
   per_day: 1000
 paper:                              # risk limits come from config/risk.yml, trade rules from config/backtest.yml
   capital_usd: 10000
+  broker: moomoo                    # moomoo = buy/sell in your Moomoo PAPER account via OpenD; sim = old end-of-day simulation
   slippage_bps: 5                   # against you on every fill
   sell_fee_bps: 0.3                 # approximate SEC/FINRA fees on sales; VERIFY before relying on it
+moomoo:                             # read-only live prices via Moomoo OpenD (services.us.moomoo_feed)
+  host: 127.0.0.1                   # OpenD runs on this Mac; you log in to it yourself
+  port: 11111                       # OpenD's default API port
+  poll_seconds: 15
+  refresh_seconds: 300              # re-read positions/candidates this often

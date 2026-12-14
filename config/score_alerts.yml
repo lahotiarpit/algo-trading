@@ -1,0 +1,14 @@
+# Telegram alert when a stock's 7-indicator score (15V + 15E + 15R + 20M + 15A + 10Q + 10S, see
+# config/research_intraday_vwap.yml `score7`) first reaches 100, bullish or bearish, on a closed 5-minute bar.
+# Alerts only: nothing here places orders. The score7 rule LOST money after costs in the 2026-12-14 backtest.
+universe: FNO_UNDERLYINGS        # universe_member name (~224 F&O stocks)
+top_movers: 5                    # only the day's top N gainers (bull alerts) and top N losers (bear alerts)
+first_bar: "09:15"               # bar start times that may alert (09:15 bar closes 09:20)
+last_bar: "15:10"
+rule_last_bar: "14:40"           # the backtest's last entry bar; later alerts are marked as such
+history_days: 45                 # calendar days of 5-minute history per stock, fetched once a day (20 sessions feed rel. volume)
+fresh_minutes: 15                # never alert a bar that closed longer ago than this (restarts, late data)
+poll_delay_seconds: 20           # wait after each 5-minute boundary for Kite to publish the bar
+request_gap_seconds: 0.36        # Kite historical API: 3 requests a second
+max_per_message: 25
+turn_level: 70                   # open paper trades: warn once when the opposite score reaches this

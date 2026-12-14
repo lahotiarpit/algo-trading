@@ -234,3 +234,17 @@ def test_intraday_gaps_follow_each_stocks_own_session():
     assert set(gaps) == {date(2026, 11, 4), date(2026, 11, 5), date(2026, 11, 6)}
     assert "2 missing bars" in gaps[date(2026, 11, 4)]
     assert "starts 09:30" in gaps[date(2026, 11, 5)]
+
+
+def test_write_candles_into_table_with_extra_defaulted_column(test_db):
+    """candle_1m has a NOT NULL DEFAULT `complete` column the staging copy must fill."""
+    from datetime import datetime, timezone
+
+    from services.backfill.backfill import write_candles
+    test_db.autocommit = True
+    test_db.execute("INSERT INTO instrument (instrument_token, exchange, tradingsymbol, segment, instrument_type) "
+                    "VALUES (256265, 'NSE', 'NIFTY 50', 'INDICES', 'EQ') ON CONFLICT DO NOTHING")
+    ts = datetime(2026, 1, 5, 3, 45, tzinfo=timezone.utc)
+    with test_db.transaction():
+        assert write_candles(test_db, "candle_1m", 256265, [(256265, ts, 1, 2, 0.5, 1.5, 0, None)], False) == 1
+    assert test_db.execute("SELECT complete FROM candle_1m").fetchall() == [(True,)]

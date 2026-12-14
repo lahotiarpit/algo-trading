@@ -104,7 +104,7 @@ def run_one(ctx: Context, params: StrategyParams, start, end) -> tuple[BacktestR
     strat = VcpPositionalStrategy(params, ctx.candidates, ctx.closes)
     res = Backtest(ctx.panel, strat, ctx.risk, ctx.costs, ctx.bt["initial_capital_inr"], start, end,
                    max_chase_pct=params.max_chase_pct, entry_validity_days=params.entry_validity_days,
-                   breakeven_at_r=params.breakeven_at_r).run()
+                   breakeven_at_r=params.breakeven_at_r, entry_mode=params.entry_mode).run()
     bench = ctx.panel.bars[ctx.panel.bench_token]["close"]
     m = met.compute(res.equity, res.trades, res.exposure, bench)
     return res, m
@@ -124,9 +124,9 @@ def folds(start: pd.Timestamp, end: pd.Timestamp, train_years: int, test_years: 
     return out
 
 
-def walk_forward(ctx: Context, progress=print) -> dict:
+def walk_forward(ctx: Context, progress=print, overrides: dict | None = None) -> dict:
     wf = ctx.bt["walk_forward"]
-    base = ctx.bt["strategy"]
+    base = {**ctx.bt["strategy"], **(overrides or {})}
     keys = list(wf["grid"])
     combos = [dict(zip(keys, v)) for v in itertools.product(*(wf["grid"][k] for k in keys))]
     end = ctx.holdout_start - pd.Timedelta(days=1)
@@ -278,7 +278,7 @@ def main() -> int:
 
     if args.mode == "walkforward":
         print("Walk-forward (train -> choose params -> test on the next unseen year):")
-        out = walk_forward(ctx)
+        out = walk_forward(ctx, overrides=_parse_set(args.set))
         m = out["metrics"]
         print("\nStitched out-of-sample result:")
         _print_metrics(m)

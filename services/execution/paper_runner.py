@@ -6,7 +6,8 @@ During the NSE session it repeatedly:
   2. feeds prices to PaperBroker and applies changed orders/fills through the engine;
   3. executes exits decided after yesterday's close (at today's first quote), then
      stop-losses (last price <= stop -> market sell);
-  4. submits approved candidates (all risk checks and kill switches re-run each time);
+  4. cancels unfilled candidates already trading at/below their stop, then submits approved
+     candidates (all risk checks and kill switches re-run each time);
   5. expires stale candidates every minute and reconciles every 5 minutes;
   6. sets MAX_DAILY_LOSS / BROKER_DISCONNECTED kill switches when warranted.
 After the close: decides next-open exits (close below SMA, time stop) and queues a
@@ -58,10 +59,12 @@ class RunnerConfig:
 
 
 class KiteQuotes:
-    """Last price + last trade time from Kite's quote API (read-only)."""
+    """Last price + last trade time from Kite's quote API (read-only). Today's low per instrument
+    is kept in ``day_low`` (used to catch a stop breached between polls or before the runner started)."""
 
     def __init__(self, kite) -> None:
         self.kite = kite
+        self.day_low: dict[int, float] = {}
 
     def quotes(self, symbols: dict[int, str]) -> dict[int, tuple[float, datetime]]:
         keys = {f"NSE:{s}": t for t, s in symbols.items()}
@@ -76,6 +79,9 @@ class KiteQuotes:
                 else:
                     ltt = utcnow()
                 out[t] = (float(lp), ltt.astimezone(timezone.utc))
+                low = (v.get("ohlc") or {}).get("low")
+                if low:
+                    self.day_low[t] = float(low)
         return out
 
 
@@ -192,6 +198,16 @@ class PaperRunner:
                 if token in quotes and quotes[token][0] <= float(stop):
                     self._safe(f"stop:{cid}", self.engine.request_exit, cid, "STOP")
                     report["exits"].append((cid, "STOP"))
+            # Unfilled entries whose price traded at/below the stop (now, or earlier today per the
+            # quote's day low): the setup is broken, cancel.
+            day_low = getattr(self.quotes, "day_low", {})
+            for cid, token in self._q("SELECT id, instrument_token FROM trade_candidate "
+                                      "WHERE status IN ('RISK_APPROVED', 'MANUALLY_APPROVED', 'OPEN')"):
+                if token not in quotes:
+                    continue
+                low = min(quotes[token][0], day_low.get(token, quotes[token][0]))
+                if self._safe(f"stopcheck:{cid}", self.engine.cancel_if_stop_breached, cid, low):
+                    report.setdefault("cancelled_stop_breached", []).append(cid)
             # Entries.
             need = "MANUALLY_APPROVED" if self.engine.risk.cfg.require_manual_approval else "RISK_APPROVED"
             for (cid, token) in self._q("SELECT id, instrument_token FROM trade_candidate WHERE status = %s", (need,)):

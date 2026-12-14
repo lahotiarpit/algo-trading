@@ -1,0 +1,20 @@
+# Options direction test, round 1. Written BEFORE any result was seen. Nothing is tuned.
+registered_on: 2026-12-05
+question: Does buying calls on "up" stocks and puts on "down" stocks beat what the options cost?
+rule:
+  up:   close > SMA50 > SMA150 > SMA200 and the 126-session return beats the index
+  down: close < SMA50 < SMA150 < SMA200 and the 126-session return trails the index
+trade: at-the-money option bought at the NEXT session's close, held 21 sessions to expiry
+premium:                       # no historical option prices exist here, so premiums are modelled
+  model: Black-Scholes, volatility = the stock's own last 60 sessions x iv_markup
+  iv_markup: 1.10              # options usually cost more than past volatility implies
+  also_report: [1.0, 1.2]
+  cost_pct_of_premium: 3       # spread and fees
+rates: {india: 0.065, us: 0.02}
+universe: {india: LIQUID200 (membership as of each date), us: current Nasdaq-100 + S&P 100 (survivorship-biased)}
+holdout_months: 12             # most recent year not looked at
+pass_mark:                     # per market and side, at iv_markup 1.10
+  mean_return_pct: "> 0"       # average return on premium, each day weighted equally
+  t_stat: ">= 2"               # Newey-West, 21 lags (daily samples overlap)
+  both_halves_positive: true
+  beats_same_option_on_all_stocks: true

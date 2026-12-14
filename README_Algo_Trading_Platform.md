@@ -4,6 +4,114 @@ A step-by-step build guide for an India-first algorithmic trading, research, pap
 
 > **Safety and scope:** Build in this order: research, backtesting, paper trading, manual approval, then small live positions. Do not allow an LLM or MCP agent to bypass deterministic risk controls. Verify current broker, exchange, tax, data-licensing, and regulatory requirements before live use.
 
+## 0. What is built today (December 2026)
+
+Sections 1 onward are the original build guide. This section describes what actually runs now. **Everything is paper trading:** nothing here sends an order to Zerodha, and the US side uses only the Moomoo *paper* (SIMULATE) account.
+
+### 0.1 Daily operation
+
+```bash
+.venv/bin/python scripts/kite_login.py            # each morning (token expires 06:00 IST); --force if Kite rejects it
+.venv/bin/python -m services.scheduler.scheduler run      # leave running; Ctrl-C stops it and its services
+.venv/bin/python -m services.scheduler.scheduler status   # schedules, last runs and service heartbeats
+.venv/bin/python scripts/dashboard_snapshot.py    # writes data/dashboard/*.csv for the desk
+```
+
+For live US prices and orders, start Moomoo OpenD (port 11111) and log in to it yourself before the US open.
+
+If a quote outage sets the `BROKER_DISCONNECTED` kill switch, you clear it yourself:
+`.venv/bin/python -m services.risk_engine.kill_switch clear BROKER_DISCONNECTED --by <you>`.
+
+### 0.2 Services the scheduler supervises (`services/scheduler/jobs.py`)
+
+| Service | Hours (IST) | What it does |
+|---|---|---|
+| `telegram_alerts` | always | Sends the alert outbox to Telegram and handles the Approve / Reject buttons |
+| `paper_runner` | weekdays 09:00–16:00 | India VCP paper account: fills approved buy-stops, runs stops and exits |
+| `us_daily`, `us_quotes` | always | US VCP scan and plans; live Moomoo prices, and paper orders in the Moomoo account |
+| `news_watch` | always | Stock news (ET Markets, Mint, Moneycontrol) plus price shocks for the F&O stocks; a move is sent only when there is related news |
+| `commodity_watch` | always | MCX crude, gold and natural gas futures: news, and big moves when there is news; feeds the desk |
+| `score_alerts` | weekdays 09:10–15:40 | 7-indicator score alerts on the day's top movers, and warnings on open stock paper trades (0.4) |
+
+Jobs: `instrument_sync` at 08:45, `eod_pipeline` at 16:05 (backfill → VCP scan → candidates), and `weekly_universe` on Fridays at 18:00.
+
+### 0.3 Manual paper ledgers (`services/options/`)
+
+Each ledger is kept apart from the VCP account. Fills come from live Kite quotes: buys fill at the best offer and sells at the best bid. Charges follow Zerodha's published rates (verify them before relying on them). Every fill and exit goes to Telegram.
+
+| Ledger | Command | Notes |
+|---|---|---|
+| Stocks | `equity_paper buy SYM --limit P --qty N --stop S --targets T1 [T2] [--intraday]` | Long; it can be held overnight unless you pass `--intraday`. Two targets split the quantity into two legs. |
+| Stock shorts | `equity_paper sell SYM --limit P --qty N --stop S --targets T` | Always intraday, like a cash MIS short. The stop is above the entry and the target below. Squared off at 15:20. |
+| | `equity_paper set ID --stop S --target T` / `exit ID` / `list` | `set` takes effect at once |
+| NIFTY options | `manual_paper buy SYMBOL --limit P [--lots N] [--target-pts X] [--stop-pts Y]` | Buys only |
+| MCX futures | `mcx_paper trade CRUDEOIL --side buy/sell --limit P` (or `--market`) `--lots N --stop S --targets T1 [T2] [--intraday]` | Long or short, nearest contract unless `--contract`; `check` shows risk, charges and margin first (Kite margin calculator) |
+| Rule-driven options | `strategy_paper` (runs 07:55–23:45) | GOLDM uses the 9/21 cross; NIFTY, SENSEX and CRUDEOIL use MTBPM. When a rule fires it buys the first OTM option, at an expiry at least 3 days out. |
+
+Run each one as `.venv/bin/python -m services.options.<ledger> ...`. The watchers survive network drops (`live_quote.LiveQuotes`), and if one crashes it sends a Telegram message.
+
+### 0.4 Intraday rules (`services/intraday/vwap_stocks.py`, `mtbpm.py`)
+
+All rules run on 5-minute bars.
+- Indicators: VWAP resets each session. EMA 9/21, RSI(14), MACD(12,26,9) and ADX(14) run continuously across days. Volume is compared with the average for the same time of day over the previous 20 sessions.
+
+- **9/21 EMA cross**:
+  - Long: EMA 9 crosses above EMA 21, close above VWAP, RSI 55–70 and volume ≥ 1.5×.
+  - Short: the mirror image.
+- **7-indicator score (score7)**: bull score = 15V + 15E + 15R + 20M + 15A + 10Q + 10S, out of 100. The bear score is the mirror image. A signal is the bar on which the score first reaches 100.
+
+  | Term | Points | Bull condition |
+  |---|---|---|
+  | V | 15 | close above VWAP |
+  | E | 15 | EMA 9 above EMA 21 |
+  | R | 15 | RSI above 55 and rising |
+  | M | 20 | MACD above its signal line, histogram rising |
+  | A | 15 | ADX above 20 and +DI above −DI |
+  | Q | 10 | volume above 1.5× |
+  | S | 10 | SuperTrend(10, 3) up |
+
+- **MTBPM** (multi-timeframe breakout and pullback):
+  - 60-minute EMA 20 above EMA 50 and rising.
+  - A 15-minute pullback to EMA 20, with RSI above 45.
+  - A 5-minute break of the prior bar's high, closing in the top quarter of its range.
+  - Volume above 1.5× and price above VWAP.
+  - Stop 1.5 × ATR.
+- **Trade management** used in the tests and paper trades:
+  - Stop at the low (long) or high (short) of the signal bar and the two bars before it.
+  - Minimum stop 0.2%; trades whose stop would be wider than 1.5% are skipped.
+  - Target 2R; square-off 15:15–15:20 (MCX 23:30).
+- **Score alerts** (`services/intraday/score_alerts.py`, `config/score_alerts.yml`):
+  - Each bar it ranks the F&O stocks by day change and takes the top 5 gainers and top 5 losers.
+  - It alerts when a gainer's bull score, or a loser's bear score, first reaches 100. At most one alert per stock per side per day, 09:15–15:10.
+  - For today's open stock paper trades, it warns when the trade's own score falls from 100 to below 100, and once when the opposite score reaches 70.
+  - Run `--once` for a dry run.
+
+### 0.5 Research results (pre-registered; configs in `config/research_*.yml`)
+
+The rules and the pass mark were written down before each run, and the walk-forward tests use a point-in-time universe. **No strategy has passed so far.** The alerts and paper runners exist so the rules can be watched live, not because they make money.
+
+| Test | Result |
+|---|---|
+| VCP swing (LIQUID200, survivorship-free) | Out-of-sample CAGR 1.8%, Sharpe 0.33: no edge |
+| Seven daily hypotheses (round 1) | None validated; the best (H6) failed the one-time holdout |
+| Early VCP entry (E1) | Failed its drawdown test; the extra return came from doubled exposure |
+| RSI(2) pullbacks | CAGR −5.6% vs equal-weight 18.1% |
+| Results drift (long+short, hedged or not) | CAGR about 13%, Sharpe about 1.4, max DD −10/−12%: failed CAGR vs equal weight |
+| Intraday stock rules, 224 stocks (5-min) | All lose after costs. Net R per trade: cross −0.17, 4-score −0.23, 6-score −0.27, **score7 −0.11**, score7 on 15-min with 3R −0.07, ORB six-filter −0.37, MTBPM −0.31 |
+| 9/21 cross and MTBPM on NATURALGAS (Oct–Dec 2026) | Cross −9.9R over 43 trades, MTBPM −7.4R over 34 trades |
+
+The intraday holdout (the last ~60 sessions) is still untouched. Each new variant tried after a failure raises the chance of a lucky pass.
+
+### 0.6 Desk and data
+
+- `scripts/dashboard_snapshot.py` writes the CSVs behind the "Algo Trading Desk" dashboard. The data covers:
+  - India and Moomoo accounts, positions and orders;
+  - the US watchlist;
+  - options, stock and MCX paper trades;
+  - MCX quotes and news.
+- Schema files are in `sql/`, numbered 001–020. The tests build a throwaway `trading_test` database from them (`tests/conftest.py`). Run `.venv/bin/python -m pytest -q`.
+- The optional AI news reader (`services/news/classify.py`, `ai.enabled` in `config/news.yml` and `config/commodities.yml`) is **off**. It needs a paid Anthropic API key; a Claude Pro plan does not include API access.
+
 ## 1. Target architecture
 
 ```text

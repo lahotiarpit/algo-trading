@@ -1,0 +1,74 @@
+# Drift after results (post-earnings-announcement drift: Ball & Brown 1968; Bernard & Thomas 1989; with the
+# announcement-return measure of surprise: Brandt, Kishore, Santa-Clara & Venkatachalam 2008).
+# Written BEFORE any result was seen (2026-12-14). Not tuned afterwards.
+registered_on: 2026-12-14
+question: After a strong, high-volume price reaction to quarterly results, does the stock keep drifting the same way (long after good reactions, short futures after bad ones) enough to beat holding the universe after costs?
+
+data:
+  results_dates: data/research/results_dates.csv   # NSE board meetings held to approve financial results
+  prices: candle_1d (daily), NIFTY 50 for the market
+universe: LIQUID200                # point-in-time membership on the reaction day
+start: 2018-01-01
+research_end: 2025-11-29
+initial_capital_inr: 1000000
+
+event:
+  day0: first trading session on or after the results meeting date (results may come during or after market hours)
+  reaction_window: sessions 0 and +1
+  abnormal_return: stock close(+1) / close(-1) - 1, minus the same for NIFTY 50
+  volume_ratio: average volume of sessions 0 and +1 / average volume of the 20 sessions before session 0
+rules:
+  long_setup: abnormal_return >= ar_min AND volume_ratio >= 1.5 AND LIQUID200 member on session +1 AND >= 60 sessions of history
+  entry: open of session +2 (the first open after the reaction window), plus slippage
+  exit:
+    - time: sell at the open after holding `hold` sessions
+    - gap_erased: a close below the close of session -1 (the whole results move undone) -> sell next open
+  ranking: several setups on one day -> highest abnormal_return first
+  positions: max 10, each 10% of equity at the previous close; position capped at 2% of 20-day average traded value
+  short_side:                      # AMENDED 2026-12-14 at the user's request, BEFORE any result was seen
+    setup: abnormal_return <= -ar_min AND volume_ratio >= 1.5 AND LIQUID200 member on session +1 AND >= 60 sessions
+      of history AND the stock is in today's F&O list (shorts need stock futures; today's list = survivorship bias)
+    instrument: short the stock future, modelled on the stock's daily prices (futures track spot closely; expired
+      futures and options have no price history on Kite, so puts cannot be tested on real prices)
+    entry: sell at the open of session +2, plus slippage
+    exit: time as for longs; gap_erased = a close ABOVE the close of session -1 -> buy back next open
+    costs: stock futures (config/intraday.yml costs - STT 0.02% on the sell side, Rs 20 brokerage cap, exchange,
+      SEBI, stamp 0.002% on the buy side, GST) + 10 bps slippage per side
+    sizing: same 10% of equity notional per position, sharing the 10 slots with longs
+  ranking_both_sides: several setups on one day -> largest absolute abnormal_return first
+  judged_book: long + short together (one equity curve); long-only and short-only books are reported for information
+grid:                              # chosen on each 3-year training window by Sharpe
+  ar_min_pct: [4, 7]
+  hold: [20, 40]
+costs: config/costs.yml equity_delivery + 10 bps slippage per side
+walk_forward: {train_years: 3, test_years: 1, select_by: sharpe}
+benchmark: equal-weight LIQUID200 (same code as rounds 1-2); NIFTY 50 also reported
+success_criteria:                  # identical to research rounds 1-2 and the pullback test
+  beat_equal_weight_sharpe_by: 0.2
+  min_cagr_over_equal_weight_pct: 2.0
+  max_drawdown_pct_no_worse_than: -30
+  positive_test_years_min: 3
+diagnostics: >-
+  Event study, before costs and without position limits: average stock-minus-NIFTY return from the open of
+  session +2 to sessions +10, +20, +40 and +60, for (a) reactions >= +4% with volume, (b) reactions <= -4%
+  with volume, (c) all results events; by year. This shows whether any drift exists before trading frictions.
+final_check: >-
+  Only if the walk-forward passes: one run on 2025-12-01..latest with the last fold's settings. That year was
+  the holdout of an earlier hypothesis, so it is weaker evidence; forward paper trading is the real test.
+
+# =====================================================================================================
+# hedged_shorts (variant 2, registered 2026-12-14 AFTER seeing variant 1, BEFORE running this one).
+# Motivation from variant 1: stocks with bad reactions kept trailing NIFTY (-1.0% at +10 days, t -5.1), but the
+# unhedged shorts lost because NIFTY rose while they were held. Post-hoc idea: a pass is weaker evidence.
+hedged_shorts:
+  change: every short stock-futures position is paired with a LONG NIFTY futures position of the same rupee
+    notional, opened and closed at the same opens (NIFTY open price), so the short earns only the stock's
+    under- or over-performance versus NIFTY
+  hedge_costs: NIFTY futures charges (config/intraday.yml costs) + 10 bps slippage per side, as for the stocks
+  hedge_size: fractional NIFTY units (real lots are about Rs 17 lakh notional; see caveat)
+  longs: unchanged (unhedged delivery longs)
+  everything_else: identical to variant 1 - same events, thresholds, grid, exits, 10 slots of 10%, walk-forward,
+    benchmark and success criteria
+  judged_book: longs + hedged shorts; the hedged-short-only book is reported for information
+  caveat: real stock-futures and NIFTY lots are Rs 5-20 lakh each, so 10% positions of a Rs 10 lakh account are
+    not tradable as modelled; this tests whether the idea has an edge, not whether this account can run it

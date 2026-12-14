@@ -19,6 +19,7 @@ class StrategyParams:
     exit_ma: int = 50
     max_hold_days: int = 120
     breakeven_at_r: float | None = None
+    entry_mode: str = "breakout"      # "breakout": buy-stop at the pivot; "early": next open (research E1)
 
     @classmethod
     def from_dict(cls, d: dict) -> "StrategyParams":

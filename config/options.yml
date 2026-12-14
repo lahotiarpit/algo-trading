@@ -1,0 +1,4 @@
+# Options paper trading (not built yet). Separate from the stock limits in config/risk.yml.
+max_premium_per_trade:      # most that one bought option may cost, i.e. the most it can lose
+  india_inr: 20000
+  us_usd: 500

@@ -56,6 +56,11 @@ SERVICES: tuple[Service, ...] = (
     Service("paper_runner", (PY, "-m", "services.execution.paper_runner"),
             start=time(9, 0), stop=time(16, 0), days="weekdays", needs_token=True),
     Service("us_daily", (PY, "-m", "services.us.daily")),      # its own process: can take hours, must not block JOBS
+    Service("us_quotes", (PY, "-m", "services.us.moomoo_feed")),  # read-only Moomoo prices; idles outside US hours
+    Service("news_watch", (PY, "-m", "services.news.watcher")),  # stock news + price shocks -> Telegram (alerts only)
+    Service("commodity_watch", (PY, "-m", "services.commodities.watcher")),  # MCX crude/gold/gas + news (alerts only)
+    Service("score_alerts", (PY, "-m", "services.intraday.score_alerts"),  # stock score 100 -> Telegram (alerts only)
+            start=time(9, 10), stop=time(15, 40), days="weekdays", needs_token=True),
 )
 
 TOKEN_REMINDER_FROM, TOKEN_REMINDER_UNTIL = time(8, 30), time(15, 30)

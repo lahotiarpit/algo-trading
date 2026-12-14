@@ -1,0 +1,40 @@
+# Intraday research settings (services.intraday). Rates change: VERIFY the charges against
+# Zerodha's brokerage calculator before relying on results, and bump `as_of` when you update them.
+as_of: 2026-12-04
+data:
+  symbol: NIFTY 50              # price series traded (index as a proxy for the NIFTY futures contract)
+  start: 2015-01-01
+  min_bars_per_day: 300         # 1-minute bars; drops special/short sessions (e.g. Muhurat trading)
+  holdout_months: 12            # final months reserved for ONE final check of a pre-registered rule
+instrument:
+  name: NIFTY futures
+  lot_size: 65                  # NSE lot size; it has changed over the years (75, 50, 25) - see README note
+  slippage_points: 1.0          # adverse index points per side, every fill (spread + impact)
+  margin_pct: 12                # approx. SPAN+exposure margin per lot, % of notional; caps lots by equity
+# Per-index overrides of `instrument` (select with --symbol). Today's lot sizes are applied to the
+# whole history (risk-based sizing makes that a small effect). Slippage roughly scales with price
+# and liquidity; SENSEX futures are thinner than NIFTY/BANKNIFTY. BSE charges may differ: VERIFY.
+instruments:
+  NIFTY 50:   {name: NIFTY futures, lot_size: 65, slippage_points: 1.0}
+  NIFTY BANK: {name: BANKNIFTY futures, lot_size: 30, slippage_points: 3.0}
+  SENSEX:     {name: SENSEX futures (BSE), lot_size: 20, slippage_points: 4.0}
+account:
+  capital_inr: 1000000
+session:
+  first_bar: "09:15"
+  last_entry: "14:45"           # no new entries at or after this bar time
+  square_off: "15:15"           # any open position is closed at this bar's open
+  max_trades_per_day: 2
+sizing:
+  mode: risk                    # risk: lots from risk_pct and stop distance; fixed: always `lots`
+  risk_pct: 0.5                 # % of current equity risked per trade
+  lots: 1
+  max_lots: 10
+costs:                          # NSE index FUTURES, intraday (Zerodha), % of turnover unless noted
+  brokerage_pct: 0.03           # 0.03% or the cap below per executed order, whichever is lower
+  brokerage_cap_inr: 20
+  stt_sell_pct: 0.02            # sell side only
+  exchange_txn_pct: 0.00173     # NSE futures transaction charge
+  sebi_pct: 0.0001
+  stamp_duty_buy_pct: 0.002     # buy side only
+  gst_pct: 18                   # on brokerage + exchange + SEBI

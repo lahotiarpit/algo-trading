@@ -1,0 +1,167 @@
+# Stock news + price-shock watcher (services.news.watcher). Alerts only: it never places orders.
+universe: FNO_UNDERLYINGS          # stocks to watch (liquid enough to day-trade); any universe_member name
+
+sources:
+  nse_announcements: true          # NSE corporate filings (official, near real time)
+  rss:                             # headlines; matched to stocks by company name
+    ET Markets: https://economictimes.indiatimes.com/markets/stocks/news/rssfeeds/2146842.cms
+    Mint Markets: https://www.livemint.com/rss/markets
+    Moneycontrol: https://www.moneycontrol.com/rss/latestnews.xml
+
+poll_seconds:
+  market: 30                       # NSE filings + price check during 09:15-15:30 IST
+  rss_market: 90
+  off_hours: 300                   # filings/news outside market hours (results often come in the evening)
+max_item_age_minutes: 360          # ignore older items (feeds sometimes resurface old stories)
+off_hours_only_high: true          # outside market hours, alert only HIGH-priority items
+digest_over: 6                     # more than this many alerts in one poll -> one combined message
+
+shocks:                            # from Kite quotes of the whole universe (one request per poll)
+  day_move_levels_pct: [3, 5, 8, 12]   # alert once per level per direction per day
+  fast_move_pct: 1.2               # move within fast_window_min ...
+  fast_window_min: 5
+  fast_cooldown_min: 15            # ... at most once per stock in this window
+  volume_ratio_levels: [3, 6]      # today's volume vs 20-day average volume expected by this time of day
+  min_elapsed_min: 15              # don't judge volume in the first minutes
+  require_news: true               # Telegram only when the stock has news in the last 24 h; moves without news are still logged in market_shock
+
+# NSE filing categories (the "desc" field). HIGH = likely to move the stock; IGNORE = routine paperwork.
+# Anything else is NORMAL. Matching is case-insensitive substring.
+high_categories:
+  - financial result
+  - outcome of board meeting
+  - acquisition
+  - amalgamation
+  - merger
+  - demerger
+  - scheme of arrangement
+  - bagging
+  - receiving of orders
+  - award of order
+  - credit rating
+  - buyback
+  - bonus
+  - split
+  - fund raising
+  - qualified institutions placement
+  - preferential issue
+  - rights issue
+  - resignation of managing director
+  - resignation of chief executive
+  - resignation of statutory auditor
+  - action(s) taken or orders passed
+  - pendency of litigation
+  - fraud
+  - default
+  - insolvency
+  - search / seizure
+  - raid
+  - joint venture
+  - change in management
+  - price movement
+  - spurt in volume
+  - delisting
+  - open offer
+ignore_categories:
+  - esop
+  - esos
+  - esps
+  - trading window
+  - copy of newspaper
+  - newspaper publication
+  - certificate under sebi
+  - regulation 74(5)
+  - loss of share certificate
+  - duplicate share certificate
+  - change in address
+  - shareholders meeting
+  - investor meet
+  - analysts/institutional investor meet
+  - compliance certificate
+  - statement of deviation
+  - disclosure under sebi takeover regulations
+  - reg. 29(2)
+  - book closure
+  - record date
+  - updates on open offer
+  - clarification - financial results   # exchange queries on filing format, not news
+
+# Headlines to drop: technical-scan lists, price-history pages, live blogs, "stocks to buy" columns.
+skip_headline_patterns:
+  - "\\bamong (\\d+|two|three|four|five|six|seven|eight|nine|ten) .*stocks\\b"
+  - "\\b\\d+ (other )?stocks\\b"
+  - "share price highlights"
+  - "stock price history"
+  - "live updates"
+  - "market highlights"
+  - "stocks to (buy|watch)"
+  - "marubozu|rsi trending|vwap|macd|golden cross|death cross"
+  - "dividend yield"
+  - "^(buy|sell|accumulate|reduce|hold|neutral|add) .*; target of"
+
+# Words in RSS headlines that mark a story HIGH priority.
+high_keywords: [results, profit, loss, order, contract, acquire, acquisition, merger, stake, block deal,
+                bulk deal, upgrade, downgrade, target price, raid, sebi, penalty, fraud, default, buyback,
+                bonus, split, approval, usfda, fda, warning letter, resigns, ceo, guidance, surge, plunge,
+                crash, rally, jumps, tanks, slumps, soars, falls, rises, gains, drops, sinks, zooms, hits upper circuit,
+                hits lower circuit, offloads, stake sale, sells stake, open offer, bags, wins, ipo, delisting, probe,
+                ban, shutdown, fire, strike, tariff]
+
+# Extra names to recognise in headlines (symbol: [names]). Kite's own names are used automatically,
+# but they are often abbreviated; add the names newspapers actually use.
+aliases:
+  RELIANCE: [Reliance Industries, RIL]
+  TCS: [Tata Consultancy, TCS]
+  INFY: [Infosys]
+  HDFCBANK: [HDFC Bank]
+  ICICIBANK: [ICICI Bank]
+  SBIN: [State Bank of India, SBI]
+  LT: [Larsen & Toubro, L&T]
+  M&M: [Mahindra & Mahindra, M&M]
+  TMPV: [Tata Motors]
+  BHARTIARTL: [Bharti Airtel, Airtel]
+  HINDUNILVR: [Hindustan Unilever, HUL]
+  KOTAKBANK: [Kotak Mahindra Bank, Kotak Bank]
+  BAJFINANCE: [Bajaj Finance]
+  ITC: [ITC]
+  WIPRO: [Wipro]
+  HCLTECH: [HCL Tech, HCLTech]
+  ADANIENT: [Adani Enterprises]
+  ADANIPORTS: [Adani Ports]
+  SUNPHARMA: [Sun Pharma]
+  DRREDDY: [Dr Reddy's, Dr Reddys]
+  MARUTI: [Maruti Suzuki, Maruti]
+  TATASTEEL: [Tata Steel]
+  JSWSTEEL: [JSW Steel]
+  ETERNAL: [Zomato, Eternal]
+  PAYTM: [Paytm, One97]
+  NAUKRI: [Info Edge, Naukri]
+  NYKAA: [Nykaa]
+  POLICYBZR: [PB Fintech, Policybazaar]
+  MOTHERSON: [Samvardhana Motherson, Motherson]
+  BHEL: [BHEL, Bharat Heavy Electricals]
+  HAL: [Hindustan Aeronautics, HAL]
+  BEL: [Bharat Electronics]
+  ONGC: [ONGC]
+  COALINDIA: [Coal India]
+  IRFC: [IRFC]
+  IDEA: [Vodafone Idea, Vi]
+  INDIGO: [IndiGo, InterGlobe]
+  TITAN: [Titan]
+  TRENT: [Trent]
+  KALYANKJIL: [Kalyan Jewellers]
+  MOTILALOFS: [Motilal Oswal]
+  SYRMA: [Syrma SGS]
+  SOLARINDS: [Solar Industries]
+  ATHERENERG: [Ather Energy, Ather]
+  BSE: [BSE Ltd, BSE shares]          # the company; plain "BSE" usually means the exchange
+
+# AI news reader (services.news.classify): each fresh item is read by Claude for relevance, impact and direction;
+# only items read as relevant, medium/high impact and clearly positive or negative are sent. Needs the `anthropic`
+# package and credentials (ANTHROPIC_API_KEY or `ant auth login`); without them only high-priority exchange
+# every news alert is sent as before (the reader only narrows what is sent). The reading is not a trade recommendation.
+ai:
+  enabled: false                   # user chose 2026-12-14: no paid API; set true after adding Anthropic credentials
+  model: claude-opus-5-5
+  effort: low
+  max_calls_per_day: 400
