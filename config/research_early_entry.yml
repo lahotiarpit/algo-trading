@@ -1,0 +1,46 @@
+# Pre-registered (written BEFORE any results were seen), 2026-12-07.
+# Question (from the JSWSTEEL discussion): does buying a VCP setup BEFORE the breakout, at the
+# next open after the scan, beat waiting for the buy-stop at the pivot?
+# Hypotheses tested so far: VCP v1 + 7 (rounds 1-2) + options direction test. This is #9.
+id: E1_early_entry
+registered_on: 2026-12-07
+universe: LIQUID200                # point-in-time, as for every test since 2026-12-01
+method: walkforward                # same folds, grid and selection as VCP v1 (config/backtest.yml)
+
+baseline: {entry_mode: breakout}   # VCP v1 as is: buy-stop at the pivot, live 5 sessions, max chase 3%
+variant:
+  entry_mode: early
+  rule: >
+    Scanner-eligible stock with score >= min_score and stop within max_stop_pct of the pivot (same
+    filters as the baseline). Buy at the NEXT session's open, whatever it is relative to the pivot,
+    unless the open is at/below the stop (skip) or more than max_chase_pct above the pivot (skip,
+    no chasing). Stop = last contraction low (same as the baseline). Exits unchanged (close below
+    SMA, 120-day time stop). Size: risk 0.5% of equity using the SIGNAL-DAY CLOSE as the expected
+    entry, with the same position, sector and liquidity caps.
+  changed: entry timing and the sizing reference price only. Nothing else is tuned.
+
+success_criteria:                  # judged on the stitched walk-forward out-of-sample result
+  - variant Sharpe >= baseline Sharpe + 0.20
+  - variant CAGR > baseline CAGR
+  - variant max drawdown no more than 5 points worse than the baseline
+  - variant expectancy (R per trade) > 0
+caveats:
+  - The 12-month holdout is used up (2026-12-01). Even a pass is only a reason to paper-trade it
+    forward on new data, not proof.
+  - Delisted/merged stocks are missing from the data, which flatters both versions.
+  - The reference for "worth it at all" stays NIFTY 50 buy-and-hold (OOS CAGR 13.6%, Sharpe 0.99).
+
+# ---------------------------------------------------------------------------
+# RESULTS (added after the runs, 2026-12-07; nothing above was changed)
+# Logs: logs/research_E1_baseline.log, logs/research_E1_early.log
+results:
+  walkforward_oos_2021_01_to_2025_12:
+    baseline: {cagr_pct: 1.8, sharpe: 0.33, max_dd_pct: -11.3, expectancy_r: 0.11, trades: 258}
+    early:    {cagr_pct: 15.6, sharpe: 1.07, max_dd_pct: -20.4, expectancy_r: 0.51, trades: 362}
+    nifty50_buy_hold: {cagr_pct: 13.4, max_dd_pct: -17.2}
+  criteria: {sharpe_plus_0_20: pass, cagr_higher: pass, max_dd_within_5pts: FAIL (9.1 pts worse), expectancy_positive: pass}
+  verdict: FAIL
+  diagnostics:     # not pre-registered; explain the result, can't rescue it
+    - "Early entry sizes from the closer stop, so it holds ~2x the capital (avg exposure 61-63% vs 27-29%). Most of the extra return, and the deeper drawdown, comes from that."
+    - "Same sizing as the baseline, default params, 2018-2025 -> CAGR 2.7 vs 2.6, Sharpe 0.47 vs 0.46 (no timing edge)."
+    - "Same sizing, walk-forward's usual params (min_score 60, max_stop 6) -> Sharpe 0.97 vs 0.62 (2021-25), 0.62 vs 0.34 (2018-20). A small timing benefit that depends on the parameters."

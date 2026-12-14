@@ -47,7 +47,8 @@ def run(rows, signal_day=0, pivot=100.0, stop=95.0, params=None, costs=NO_COST, 
     strat = VcpPositionalStrategy(p, cands, closes)
     bt = Backtest(panel, strat, risk or RiskConfig(max_single_position_pct=100), costs, capital,
                   panel.calendar[0], panel.calendar[-1], max_chase_pct=p.max_chase_pct,
-                  entry_validity_days=p.entry_validity_days, breakeven_at_r=p.breakeven_at_r)
+                  entry_validity_days=p.entry_validity_days, breakeven_at_r=p.breakeven_at_r,
+                  entry_mode=p.entry_mode)
     return bt.run()
 
 
@@ -141,3 +142,29 @@ def test_walk_forward_folds_roll_and_stop_before_holdout():
     assert all(te_e <= pd.Timestamp("2025-11-30") for *_, te_e in f)
     assert all(f[i + 1][2] > f[i][3] for i in range(len(f) - 1))  # test windows never overlap
     assert len(f) == 5
+
+
+EARLY = StrategyParams(min_score=70, exit_ma=200, max_stop_pct=8.0, entry_mode="early")
+
+
+def test_early_entry_buys_next_open_below_the_pivot():
+    t = run([FLAT, (97.0, 98, 96.5, 97.5), FLAT], params=EARLY).trades.iloc[0]
+    assert t["entry_date"] == pd.Timestamp("2024-01-02") and t["entry_price"] == pytest.approx(97.0)
+
+
+def test_early_entry_sized_on_signal_close():
+    # risk 0.5% of 1,000,000 = 5,000; signal close 99, stop 95 -> 1,250 shares (breakout would size at 103)
+    assert run([FLAT, (99.0, 99.5, 98.5, 99), FLAT], params=EARLY).trades.iloc[0]["qty"] == 1250
+    assert run([FLAT, (100, 101, 99.5, 100.5), FLAT]).trades.iloc[0]["qty"] == 625
+
+
+def test_early_entry_skips_open_at_stop_and_still_refuses_to_chase():
+    res = run([FLAT, (94.0, 95, 93, 94), FLAT], params=EARLY)
+    assert res.trades.empty and res.orders.get("cancelled_below_stop") == 1
+    res = run([FLAT, (104, 105, 103.5, 104.5), FLAT], params=EARLY)
+    assert res.trades.empty and res.orders.get("cancelled_chase") == 1
+
+
+def test_early_entry_same_day_stop_still_pessimistic():
+    t = run([FLAT, (97.0, 97.5, 94.5, 96), FLAT], params=EARLY).trades.iloc[0]
+    assert t["exit_reason"] == "STOP_SAME_DAY"

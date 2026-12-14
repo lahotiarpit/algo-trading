@@ -144,3 +144,72 @@ def test_failing_action_logged_once_and_loop_continues(setup):
     errs = q(conn, "SELECT count(*) FROM risk_event WHERE rule_code = 'PAPER_RUNNER_ERROR'")[0][0]
     assert errs == 1
     assert status(conn, cid) == "POSITION_OPEN"
+
+
+def test_approved_candidate_cancelled_when_price_at_or_below_stop(setup):
+    conn, eng, broker, market, cid, _ = setup
+    approve(conn, cid)
+    from services.alerts.outbox import collect
+    collect(conn)                                          # first run sets the alert cursor to "now"
+    quotes = FakeQuotes(95.0)                              # stop is 95.00: setup broken before entry
+    r = runner_for(conn, eng, quotes, [NOW])
+    rep = r.tick(NOW)
+    assert rep["cancelled_stop_breached"] == [cid] and rep["submitted"] == []
+    assert status(conn, cid) == "CANCELLED" and q(conn, "SELECT count(*) FROM broker_order") == [(0,)]
+    assert q(conn, "SELECT severity FROM risk_event WHERE rule_code = 'STOP_BREACHED_BEFORE_ENTRY'") == [("WARN",)]
+    collect(conn)
+    body = q(conn, "SELECT body FROM alert_outbox WHERE kind = 'info'")[0][0]
+    assert "cancelled: price hit the stop before entry" in body and "95.00" in body
+
+
+def test_unapproved_candidate_also_cancelled(setup):
+    conn, eng, broker, market, cid, _ = setup               # RISK_APPROVED, awaiting manual approval
+    r = runner_for(conn, eng, FakeQuotes(90.0), [NOW])
+    r.tick(NOW)
+    assert status(conn, cid) == "CANCELLED"
+
+
+def test_resting_entry_order_cancelled_when_stop_breached(setup):
+    conn, eng, broker, market, cid, _ = setup
+    approve(conn, cid)
+    quotes = FakeQuotes(99.0)
+    r = runner_for(conn, eng, quotes, [NOW])
+    r.tick(NOW)
+    assert status(conn, cid) == "OPEN"                       # buy-stop resting at the broker
+    quotes.price = 94.0
+    rep = r.tick(NOW + timedelta(seconds=5))
+    assert rep["cancelled_stop_breached"] == [cid] and status(conn, cid) == "CANCELLED"
+    assert q(conn, "SELECT state FROM broker_order") == [("CANCELLED",)]
+    quotes.price = 101.0                                     # rally later: no fill, no new order
+    r.tick(NOW + timedelta(seconds=10))
+    assert status(conn, cid) == "CANCELLED" and q(conn, "SELECT count(*) FROM broker_order") == [(1,)]
+
+
+def test_price_above_stop_is_untouched(setup):
+    conn, eng, broker, market, cid, _ = setup
+    approve(conn, cid)
+    r = runner_for(conn, eng, FakeQuotes(95.01), [NOW])
+    rep = r.tick(NOW)
+    assert "cancelled_stop_breached" not in rep and status(conn, cid) == "OPEN"
+
+
+def test_day_low_below_stop_cancels_even_after_bounce(setup):
+    conn, eng, broker, market, cid, _ = setup
+    approve(conn, cid)
+    quotes = FakeQuotes(96.0)                                # last price back above the 95.00 stop...
+    quotes.day_low = {}
+    r = runner_for(conn, eng, quotes, [NOW])
+    quotes.day_low = {t: 94.5 for t in r.symbols_of_interest()}   # ...but it traded at 94.50 today
+    r.tick(NOW)
+    assert status(conn, cid) == "CANCELLED"
+    assert q(conn, "SELECT context->>'price' FROM risk_event WHERE rule_code = 'STOP_BREACHED_BEFORE_ENTRY'") == [("94.5",)]
+
+
+def test_kite_quotes_records_day_low():
+    from services.execution.paper_runner import KiteQuotes
+
+    class K:
+        def quote(self, keys):
+            return {"NSE:ABC": {"last_price": 101.0, "last_trade_time": None, "ohlc": {"low": 97.5}}}
+    kq = KiteQuotes(K())
+    assert kq.quotes({7: "ABC"})[7][0] == 101.0 and kq.day_low == {7: 97.5}

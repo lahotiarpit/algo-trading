@@ -1,0 +1,90 @@
+# Commodity tracker (services.commodities.watcher): MCX futures prices + commodity news -> Telegram.
+# Alerts only: nothing here places or changes orders.
+#
+# Contract: the nearest MCX future of each `mcx_name` whose expiry is more than `roll_days` away
+# (near expiry the volume moves to the next month, so the tracker switches early).
+roll_days: 3
+poll_seconds: {market: 30, off_hours: 300}
+
+# A price alert (day move / fast move) is sent only if the commodity had news in the last 24 h,
+# same rule as the stock watcher. Moves without news are still logged in market_shock.
+require_news: true
+news_hours: 24
+max_item_age_minutes: 360        # older headlines are stored, not alerted
+digest_over: 4                   # more alerts than this in one poll -> one combined message
+skip_headline_patterns:          # daily rate pages, live blogs, forecasts: stored, not alerted
+  - '\brates? today\b'
+  - '\blive\b'
+  - '\bprice (forecast|prediction)\b'
+  - '\bstocks? to (buy|watch)\b'
+
+sources:                         # RSS feeds read for commodity headlines
+  ET Commodities: https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms
+  ET Markets: https://economictimes.indiatimes.com/markets/stocks/news/rssfeeds/2146842.cms
+  Mint: https://www.livemint.com/rss/markets
+  Moneycontrol: https://www.moneycontrol.com/rss/latestnews.xml
+
+commodities:
+  CRUDEOIL:
+    label: Crude oil
+    icon: "🛢"
+    unit: "₹/barrel"
+    day_move_levels_pct: [2, 3, 5]      # alert once per level per direction per day
+    fast_move_pct: 0.8                   # within fast_window_min
+    keywords: ['\bcrude\b', '\bbrent\b', '\bwti\b', '\bopec\b', '^oil\b',
+               '\boil (prices?|futures|market|supply|demand|output|imports?|edges|slips|rises|falls|jumps|drops|gains|climbs|eases|steadies|steady|heads|inches|hits|surges|tumbles|extends|rebounds|settles)\b']
+    exclude: ['\boil india\b', '\bindian oil\b', '\b(palm|edible|soybean|soyoil|mustard|vegetable) oil\b', '\bongc\b',
+              '\boil (and|&) natural gas\b', '\bcastrol\b']
+  GOLD:
+    label: Gold
+    icon: "🥇"
+    unit: "₹/10 g"
+    day_move_levels_pct: [1, 2, 3]
+    fast_move_pct: 0.5
+    keywords: ['\bgold\b', '\bbullion\b']
+    exclude: ['\bgold loans?\b', '\bmuthoot\b', '\bmanappuram\b', '\bgoldman\b', '\bgold(en)? (jubilee|globe|medal)\b',
+              '\bgold card\b']
+  NATURALGAS:
+    label: Natural gas
+    icon: "🔥"
+    unit: "₹/mmBtu"
+    day_move_levels_pct: [3, 5, 8]
+    fast_move_pct: 1.5
+    keywords: ['\bnatural gas\b', '\bnat ?gas\b', '\bhenry hub\b', '\blng\b']
+    exclude: ['\b(gujarat|mahanagar|indraprastha|adani total) gas\b', '\bgail\b', '\bongc\b', '\bpetronet\b',
+              '\boil (and|&) natural gas\b']
+
+fast_window_min: 5
+fast_cooldown_min: 15
+
+# ---- MCX futures paper trading (services.options.mcx_paper) ----
+# Price x multiplier = rupees per lot per 1-point move. Contract specs change: VERIFY on mcxindia.com.
+paper:
+  multipliers:                     # units per lot, in the units the price is quoted in
+    CRUDEOIL: 100                  # 100 barrels, price per barrel
+    CRUDEOILM: 10                  # 10 barrels
+    GOLD: 100                      # 1 kg, price per 10 g
+    GOLDM: 10                      # 100 g, price per 10 g
+    NATURALGAS: 1250               # 1,250 mmBtu, price per mmBtu
+    NATGASMINI: 250                # 250 mmBtu
+    SILVER: 30                     # 30 kg, price per kg
+    SILVERM: 5                     # 5 kg
+  square_off_before_close_min: 15  # intraday trades (and any trade on expiry day) close this long before the session ends
+  charges:                         # Zerodha commodity futures (non-agri), as of 2026-12; VERIFY before relying on them
+    brokerage_pct: 0.03            # per executed order, capped below
+    brokerage_cap_inr: 20
+    ctt_sell_pct: 0.01             # commodity transaction tax, sell side
+    exchange_txn_pct: 0.0021       # MCX futures transaction charge
+    sebi_pct: 0.0001
+    stamp_buy_pct: 0.002           # buy side
+    gst_pct: 18                    # on brokerage + exchange + SEBI
+
+# AI news reader (services.news.classify): each fresh item is read by Claude for relevance, impact and direction;
+# only items read as relevant, medium/high impact and clearly positive or negative are sent. Needs the `anthropic`
+# package and credentials (ANTHROPIC_API_KEY or `ant auth login`); without them only high-priority exchange
+# every news alert is sent as before (the reader only narrows what is sent). The reading is not a trade recommendation.
+ai:
+  enabled: false                   # user chose 2026-12-14: no paid API; set true after adding Anthropic credentials
+  model: claude-opus-5-5
+  effort: low
+  max_calls_per_day: 200

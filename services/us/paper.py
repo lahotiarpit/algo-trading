@@ -47,6 +47,7 @@ class Config:
     slippage_bps: float = 5.0
     sell_fee_bps: float = 0.3
     benchmark: str = "SPY"
+    broker: str = "sim"                # "sim": fills simulated here; "moomoo": Moomoo paper fills (moomoo_broker)
 
     @classmethod
     def load(cls) -> "Config":
@@ -54,7 +55,8 @@ class Config:
         bt = yaml.safe_load((ROOT / "config" / "backtest.yml").read_text())
         p = us["paper"]
         return cls(RiskConfig.from_yaml(ROOT / "config" / "risk.yml"), StrategyParams.from_dict(bt["strategy"]),
-                   float(p["capital_usd"]), float(p["slippage_bps"]), float(p["sell_fee_bps"]), us["benchmark"])
+                   float(p["capital_usd"]), float(p["slippage_bps"]), float(p["sell_fee_bps"]), us["benchmark"],
+                   p.get("broker", "sim"))
 
 
 def _rows(conn, sql: str, params=()) -> list[dict]:
@@ -207,7 +209,10 @@ def _sector(row: dict) -> str:
 def step(conn, session: date, cfg: Config) -> list[str]:
     """Process one session, all or nothing. Returns what happened."""
     log: list[str] = []
+    live = cfg.broker == "moomoo"
     with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(7301001)")          # same lock as moomoo_broker.tick
         days = _rows(conn, "SELECT session, equity FROM us_paper_day ORDER BY session DESC LIMIT 2")
         if days[0]["session"] >= session:
             return log
@@ -223,7 +228,16 @@ def step(conn, session: date, cfg: Config) -> list[str]:
             if p["symbol"] not in bars:
                 continue                                                # halted: nothing can trade
             o, _, lo, c = bars[p["symbol"]]
-            if p["exit_next"]:
+            if p["broker"] == "moomoo":                                 # Moomoo fills it live; only catch a miss
+                if lo <= p["stop_price"] and not p["exit_next"]:
+                    with conn.cursor() as cur:
+                        cur.execute("UPDATE us_position SET exit_next = 'STOP_MISSED' WHERE id = %s", (p["id"],))
+                    log.append(f"⚠️ {p['symbol']} traded below its stop but wasn't sold live (feed down?); "
+                               f"selling at the next open")
+                _touch(conn, "us_position", p["id"], session, c)
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE us_position SET bars_held = bars_held + 1 WHERE id = %s", (p["id"],))
+            elif p["exit_next"]:
                 _close(conn, cfg, p, session, o, p["exit_next"], log)
             elif o <= p["stop_price"]:
                 _close(conn, cfg, p, session, o, "STOP_GAP", log)
@@ -243,7 +257,8 @@ def step(conn, session: date, cfg: Config) -> list[str]:
             if k["symbol"] in bars:
                 o, h, lo, c = bars[k["symbol"]]
                 _touch(conn, "us_candidate", k["id"], session, c)
-                px = _entry_price(k, o, h, lo) if k["status"] == "APPROVED" and k["decided_at"] < opened else None
+                px = (_entry_price(k, o, h, lo) if not live and k["status"] == "APPROVED" and k["decided_at"] < opened
+                      else None)                                       # live: Moomoo buys during the session
                 if o <= k["stop_price"]:
                     status, why = "CANCELLED", "price hit the stop before entry"
                 elif px is not None and (why := _enter(conn, cfg, k, session, px, lo, c, start_equity, blocks, log)) is None:
@@ -262,7 +277,7 @@ def step(conn, session: date, cfg: Config) -> list[str]:
                 log.append(f"⏸ {k['symbol']} reached its buy range but was not bought: {html.escape(why)}")
 
         for p in open_positions(conn):
-            if p["symbol"] not in bars:
+            if p["symbol"] not in bars or p["exit_next"]:
                 continue
             cl = [float(r["close"]) for r in _rows(conn, "SELECT close FROM us_candle_1d WHERE symbol = %s AND ts <= %s "
                                                    "ORDER BY ts DESC LIMIT %s", (p["symbol"], session, cfg.rules.exit_ma))]

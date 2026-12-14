@@ -9,6 +9,7 @@ Guarantees:
     and are de-duplicated by (broker_order_id, fill_id).
   * Every state change goes through state_machine.transition (audited, row-locked).
   * Exits that reduce risk are allowed while kill switches block new entries.
+  * An unfilled entry whose price trades at/below its stop is cancelled (setup broken).
   * Live mode is refused: only PaperBroker is wired up.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,7 @@ from shared.models.orders import Order, OrderRequest, OrderState, OrderType, Sid
 
 IST = ZoneInfo("Asia/Kolkata")
 SESSION_OPEN, SESSION_CLOSE = time(9, 15), time(15, 30)
+STOP_BREACHED = "STOP_BREACHED_BEFORE_ENTRY"
 
 ORDER_STATE_MAP = {
     OrderState.OPEN: "OPEN", OrderState.PARTIALLY_FILLED: "PARTIALLY_FILLED", OrderState.FILLED: "FILLED",
@@ -390,6 +392,30 @@ class ExecutionEngine:
                 "orders_cancelled": cancelled}
 
     # -------------------------------------------------------------- housekeeping
+    def cancel_if_stop_breached(self, cid: int, price: float) -> bool:
+        """Cancel a not-yet-filled entry whose price is already at/below its stop: the setup is broken
+        (price went through the stop level before the breakout). Returns True if it was cancelled."""
+        cand = self._candidate(cid)
+        stop = float(cand["stop_price"])
+        if price > stop:
+            return False
+        detail = {"reason": STOP_BREACHED, "price": round(price, 2), "stop": stop}
+        if cand["status"] in ("RISK_APPROVED", "MANUALLY_APPROVED"):
+            with self.conn.transaction(), self.conn.cursor() as cur:
+                transition(cur, "candidate", cid, "CANCELLED", self.actor, detail)
+        elif cand["status"] == "OPEN":     # resting buy-stop at the broker, nothing filled yet
+            for (boid,) in self._q("SELECT broker_order_id FROM broker_order WHERE candidate_id = %s "
+                                   "AND purpose = 'ENTRY' AND state = 'OPEN'", (cid,)):
+                order = self.broker.cancel_order(boid)
+                self.apply_order_update(replace(order, reject_reason=STOP_BREACHED))
+            if self._candidate(cid)["status"] != "CANCELLED":
+                return False
+        else:
+            return False
+        self._risk_event("WARN", STOP_BREACHED, f"candidate {cid} {cand['symbol']} cancelled: "
+                         f"price {price:,.2f} <= stop {stop:,.2f} before entry", detail)
+        return True
+
     def expire_stale(self) -> int:
         """Expire candidates past expires_at; cancel their resting entry orders."""
         now = self.clock()

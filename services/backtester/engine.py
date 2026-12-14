@@ -59,7 +59,11 @@ class BacktestResult:
 class Backtest:
     def __init__(self, panel: Panel, strategy: Strategy, risk: RiskConfig, costs: CostModel,
                  initial_capital: float, start, end, max_chase_pct: float = 3.0,
-                 entry_validity_days: int = 5, breakeven_at_r: float | None = None) -> None:
+                 entry_validity_days: int = 5, breakeven_at_r: float | None = None,
+                 entry_mode: str = "breakout") -> None:
+        if entry_mode not in ("breakout", "early"):
+            raise ValueError(entry_mode)
+        self.early = entry_mode == "early"
         self.panel, self.strategy, self.risk, self.costs = panel, strategy, risk, costs
         self.cash = float(initial_capital)
         self.initial = float(initial_capital)
@@ -148,8 +152,12 @@ class Backtest:
                     del self.pending[t]
                     self._count("cancelled_chase")
                     continue
-                if h >= s.trigger:
-                    px = self.costs.slipped("BUY", max(o, s.trigger))
+                if self.early and o <= s.stop:           # early entry: never buy at/below the stop
+                    del self.pending[t]
+                    self._count("cancelled_below_stop")
+                    continue
+                if self.early or h >= s.trigger:
+                    px = self.costs.slipped("BUY", o if self.early else max(o, s.trigger))
                     qty = pe.qty
                     affordable = math.floor(self.cash / (px * 1.002))  # leave room for charges
                     qty = min(qty, affordable)
@@ -186,7 +194,8 @@ class Backtest:
                 continue
             stop = self.strategy.proposed_stop(s)
             free = self.cash - reserved
-            worst_fill = s.trigger * (1 + self.max_chase)  # size so risk holds at the worst allowed fill
+            # breakout: size so risk holds at the worst allowed fill; early: at the signal-day close
+            worst_fill = self._last_close(i, s.token) if self.early else s.trigger * (1 + self.max_chase)
             qty = position_size(risk, worst_fill, stop, available_funds=max(0.0, free))
             if s.avg_value20:
                 qty = min(qty, math.floor(s.avg_value20 * self.costs.max_adv_participation_pct / 100 / s.trigger))

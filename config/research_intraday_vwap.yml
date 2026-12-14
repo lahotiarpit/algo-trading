@@ -1,0 +1,180 @@
+# Intraday stock test: VWAP + 9/21 EMA cross + RSI(14) + time-of-day volume, on 5-minute bars.
+# Written BEFORE any result was seen (2026-12-14). Nothing below is tuned after looking at results.
+# The development run may be repeated only to fix bugs; the holdout is run ONCE, and only if development passes.
+registered_on: 2026-12-14
+question: After realistic costs and slippage, do these 5-minute entry rules make money on liquid NSE stocks?
+
+data:
+  table: candle_5m                 # Kite 5-minute candles, 224 F&O stocks, 2025-12-01 .. 2026-12-11
+  min_bars_per_day: 70             # drop half-days / broken sessions for that stock
+  warmup_sessions: 20              # first sessions only build the volume baseline; no trades
+  holdout_sessions: 60             # last ~3 months, untouched until the development run passes
+
+indicators:                        # all on 5-minute closes
+  vwap: session, typical price (high+low+close)/3, resets each day
+  ema_fast: 9                      # continuous across days, like a chart
+  ema_slow: 21
+  rsi: 14                          # Wilder smoothing, continuous across days
+  rel_volume: bar volume / average volume of the same bar time over the previous 20 sessions
+
+# Two entry variants, each judged against the pass mark on its own (added 2026-12-14, still before any run):
+#   cross: the rules below (9 EMA crossing the 21 EMA on the signal bar)
+#   score: the user's 100-point score - 25 each for price vs VWAP, RSI band, 9 EMA vs 21 EMA (state, not a
+#          cross) and volume >= 1.5x; enter when the score first reaches 100 in a session (bullish) or the
+#          bearish score does (price < VWAP, RSI 30-45, 9 EMA < 21 EMA, same volume test). Same window,
+#          stop, target, exit, sizing and costs as `cross`. Volume is compared with the usual volume for
+#          that time of day, as in `cross`.
+# Testing two variants raises the chance that one passes by luck: a pass is a reason to paper trade, not proof.
+variants: [cross, score, score6, score7, score7_15m]
+# score7_15m (added 2026-12-14 AFTER the four above failed; registered before running it). Aim: cut trading
+#   costs per unit of risk with fewer, larger trades. Same seven conditions and bearish mirror as score7,
+#   computed on 15-minute bars built from the 5-minute bars (09:15, 09:30 ... 15:15). Changes, and only these:
+#   - timeframe 15 minutes (all indicators, VWAP, volume baseline per 15-minute slot, stop from the signal
+#     bar and the 2 before it, all on 15-minute bars)
+#   - target 3R instead of 2R
+#   - last signal bar starts 14:30 (entry at the 14:45 bar's open at the latest)
+#   Everything else unchanged: min/max stop 0.2%/1.5%, square-off 15:15, sizing, costs, slippage 0.03%,
+#   pass mark. Fifth variant tried: a pass needs the untouched holdout before it means anything.
+# score7 (added 2026-12-14 AFTER cross, score and score6 failed; registered before running it):
+#   user's formula B = 15V + 15E + 15R + 20M + 15A + 10Q + 10S, each term 1 or 0:
+#   V close > VWAP; E 9 EMA > 21 EMA; R RSI(14) > 55 and above the previous bar's RSI;
+#   M MACD(12,26,9) above signal and histogram above the previous bar's; A ADX(14) > 20 and +DI > -DI;
+#   Q rel_volume > 1.5; S Supertrend(10, 3) bullish (close above the line).
+#   Bearish mirror: close < VWAP; 9 < 21; RSI < 45 and falling; MACD below signal and histogram falling;
+#   ADX > 20 and -DI > +DI; rel_volume > 1.5; Supertrend bearish.
+#   Entry when the score first reaches 100 in a session (all seven true; at 100 the weights don't matter).
+#   Fourth variant, chosen after three failures: a pass would be weak evidence and needs the holdout.
+# score6 (added 2026-12-14 AFTER cross and score failed; registered before running it):
+#   the user's 100-point score with MACD(12,26,9) and ADX(14) added at 10 points each and the four
+#   original conditions at 20 each: VWAP 20 + RSI 20 + EMA 20 + volume 20 + MACD 10 + ADX 10 = 100.
+#   MACD: bullish when the MACD line is above its signal line, bearish when below (5-minute closes).
+#   ADX: 10 points to either side when ADX(14) >= 25 (a trend is present; ADX has no direction).
+#   Entry when the score first reaches 100 in a session, i.e. all six true; everything else as `score`.
+#   Because it was chosen after seeing two failures, a pass here is weaker evidence than a first-try pass.
+
+rules:
+  long:
+    - close above VWAP
+    - 9 EMA crosses above 21 EMA on this bar (was at or below on the previous bar)
+    - RSI(14) between 55 and 70
+    - rel_volume >= 1.5
+  short:                           # mirror image
+    - close below VWAP
+    - 9 EMA crosses below 21 EMA on this bar
+    - RSI(14) between 30 and 45
+    - rel_volume >= 1.5
+  signal_bars: bars starting 09:30 to 14:40 (no signals in the first 15 minutes or after 14:45)
+  entry: next bar's open, plus slippage
+  stop: lowest low (long) / highest high (short) of the signal bar and the 2 bars before it
+  min_stop_pct: 0.2                # a closer stop is widened to 0.2% of entry
+  max_stop_pct: 1.5                # a wider stop: trade skipped
+  target_r: 2                      # target at 2x the entry-to-stop distance
+  square_off: "15:15"              # still open: exit at the 15:15 bar's open
+  same_bar_stop_and_target: stop   # conservative: if one bar touches both, count the stop
+  gap_through_stop: fill at the bar's open
+  one_trade_per_stock_per_day: true
+
+portfolio:
+  capital_inr: 1000000
+  risk_pct: 0.5                    # of current equity, per trade
+  max_open: 5
+  max_gross_exposure_x: 5          # intraday (MIS) leverage cap on total notional
+  same_bar_ranking: rel_volume     # several signals on one bar: highest rel_volume first
+
+costs:                             # Zerodha intraday equity, % of turnover per side (VERIFY)
+  brokerage_pct: 0.03
+  brokerage_cap_inr: 20
+  stt_sell_pct: 0.025
+  exchange_txn_pct: 0.00297
+  sebi_pct: 0.0001
+  stamp_duty_buy_pct: 0.003
+  gst_pct: 18
+slippage_pct: 0.03                 # adverse, every fill; also reported at 0 and 0.06 for sensitivity
+
+pass_mark:                         # development period, at slippage 0.03%
+  expectancy_r: "> 0.05"           # average net result per trade, in units of initial risk
+  t_stat: ">= 2"                   # of per-trade net R
+  profit_factor: ">= 1.15"
+  both_halves_positive: true       # first and second half of development, net
+  portfolio_return: "> 0"
+  max_drawdown_pct: ">= -10"
+holdout_pass: net expectancy > 0 and portfolio return > 0
+
+caveats:
+  - one year of data only; a pass would still need forward paper trading
+  - the stock list is today's F&O list (survivorship bias, small for intraday)
+  - volume, spreads and Kite 5-minute bars may differ from what fills would really get
+
+# =====================================================================================================
+# orb_model (added 2026-12-14 from the user's six-filter proposal; registered BEFORE running it).
+# Sixth variant; chosen after five failures, so a development pass needs the untouched holdout.
+# Bars are 5-minute unless stated. Every vague point in the proposal is pinned down here.
+orb_model:
+  opening_range: 09:15-09:30 (the first three 5-minute bars), high ORH and low ORL
+  entry_mechanism:                   # Filter 4: breakout + retest + confirmation (long; short mirrors with ORL)
+    breakout: first bar starting 09:30-14:15 that closes above ORH
+    retest: within the next 6 bars, a bar whose low comes within 0.10% of ORH (low <= ORH x 1.001) and closes >= ORH
+    confirmation: within 3 bars after the retest, a bar closing above the retest bar's high; enter at the next bar's open
+    stop: lowest low from the retest bar to the confirmation bar
+    target_r: 2                      # mandatory "reward at least 2x risk"
+    entry_window: confirmation bars starting 09:30-14:25 (nothing entered after 14:30)
+  nifty:                             # Filters 1-2 use NIFTY 50 from candle_1m
+    bias_bars: 15-minute, using only the last 15-minute bar completed at or before the signal bar's close
+    vwap_note: the index has no volume, so its "VWAP" is the session average of 15-minute typical prices
+    bullish: close > session average AND EMA9 > EMA21 AND RSI(14) > 50   -> bias +1
+    bearish: close < session average AND EMA9 < EMA21 AND RSI(14) < 50   -> bias -1 ; otherwise 0
+    relative_strength: stock % change from previous close minus NIFTY % change from previous close (at the signal bar)
+    rs_rising: RS now above RS 3 bars (15 minutes) earlier
+  atr:                               # Filter 3, ATR(14) on 5-minute bars
+    not_too_quiet: ATR% >= half the stock's own median ATR% over the previous 20 sessions (per-stock calibration)
+    not_chasing: "|close - VWAP| <= 2 x ATR at the signal bar"
+    stop_ok: "|entry - stop| <= 1.5 x ATR, and between 0.2% and 1.5% of entry (else skipped, as before)"
+  candle: CLV = (close - low) / (high - low) of the BREAKOUT bar; bullish >= 0.75, bearish <= 0.25
+  score:                             # each component 0 or 100 (T can be 50), weights as proposed; trade if >= 80
+    T 0.15: close > VWAP and EMA9 > EMA21 -> 100, one of the two -> 50
+    R 0.10: RSI(14) > 55 and rising
+    M 0.10: MACD(12,26,9) above signal and histogram rising
+    A 0.10: ADX(14) > 20 and +DI > -DI
+    S 0.05: Supertrend(10,3) bullish
+    V 0.10: breakout bar's rel_volume >= 1.5
+    N 0.10: NIFTY bias +1 -> 100, 0 -> 50, -1 -> 0
+    RS 0.10: RS > 0 and rising -> 100, RS > 0 only -> 50
+    ATR 0.05: not_too_quiet and not_chasing
+    ORB 0.10: always 100 (it is the entry mechanism)
+    CLV 0.05: breakout candle CLV test
+  mandatory_long:                    # all required, whatever the score (shorts mirror)
+    - NIFTY bias is not -1
+    - RS > 0
+    - close > VWAP at the confirmation bar
+    - breakout bar closed above ORH (built into the entry)
+    - stop_ok
+    - target 2R (built in)
+  time_windows_reported: [09:30-11:30, 11:30-13:30, 13:30-14:30]   # diagnostics only, not used to filter
+  diagnostics: average win and loss (R and INR), expectancy, false-breakout rate (breakouts that close back
+    inside the opening range within 3 bars, among all breakouts), results by time window, by side, by month
+  everything_else: same costs, slippage 0.03%, sizing, square-off 15:15, one trade per stock per day, pass mark
+
+# =====================================================================================================
+# mtbpm: Multi-Timeframe Breakout and Pullback Model (user's proposal, added 2026-12-14; registered BEFORE
+# running it). Seventh variant after six failures: a development pass would need the untouched holdout.
+# 60- and 15-minute bars are built from the 5-minute bars (sessions start 09:15); indicators run continuously
+# across days. A 5-minute signal bar may only use 60/15-minute bars that had CLOSED by the end of that bar.
+mtbpm:
+  stage1_direction_60m:              # last completed 60-minute bar (may be the previous session's last bar)
+    long: EMA20 > EMA50, EMA20 above its value one 60-minute bar earlier, close > EMA20
+    short: EMA20 < EMA50, EMA20 below its value one bar earlier, close < EMA20
+  stage2_pullback_15m:               # last completed 15-minute bar, plus the 3 before it (one hour)
+    long:
+      - pullback: some bar of those 4 has low <= EMA20 x 1.001 (touched or came within 0.1% of the 20 EMA)
+      - reclaim: the last completed bar closes above EMA20
+      - RSI(14) on 15-minute closes > 45
+      - relative strength vs NIFTY (stock % change from previous close minus NIFTY's) > 0 at the signal bar
+    short: high >= EMA20 x 0.999 in those 4 bars, last close below EMA20, RSI(14) < 55, RS < 0
+  stage3_trigger_5m:                 # the signal bar
+    long: close > previous 5-minute bar's high, CLV >= 0.75, volume > 1.5 x average of the previous 20 bars, close > VWAP
+    short: close < previous bar's low, CLV <= 0.25, same volume test, close < VWAP
+    note: the previous candle high is used; the alternative (pullback swing high) is not tested
+  entry: next 5-minute bar's open, signal bars starting 09:30-14:40
+  stop: entry -/+ 1.5 x ATR(14) on 5-minute bars, then the usual 0.2% minimum / 1.5% maximum (a wider stop is skipped)
+  target_r: 2
+  everything_else: same costs, slippage 0.03%, sizing, square-off 15:15, one trade per stock per day, pass mark

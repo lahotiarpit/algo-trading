@@ -3,7 +3,7 @@
 For each instrument in the selected universes:
   1. Work out what's missing: from the last stored candle (minus a small overlap)
      up to the last COMPLETED candle; or the default lookback if nothing is stored.
-  2. Request candles in Kite-sized windows (2000 days for daily, 100 for 5-minute),
+  2. Request candles in Kite-sized windows (2000 days daily, 100 for 5-minute, 60 for 1-minute),
      paced under Kite's historical rate limit, retrying transient failures with jitter.
   3. Compare the overlap with what's stored. If prices differ (a split or bonus was
      applied retroactively) re-download the full history for that instrument.
@@ -13,6 +13,7 @@ For each instrument in the selected universes:
     .venv/bin/python -m services.backfill.backfill                       # daily + 5-minute
     .venv/bin/python -m services.backfill.backfill --interval day --symbols RELIANCE TCS
     .venv/bin/python -m services.backfill.backfill --interval 5minute --limit 5
+    .venv/bin/python -m services.backfill.backfill --interval minute     # NIFTY 50, NIFTY BANK, SENSEX, INDIA VIX
 """
 from __future__ import annotations
 
@@ -39,11 +40,15 @@ class Spec:
     default_days: int        # lookback when nothing is stored
     overlap: timedelta       # re-fetched on every incremental run to detect adjustments
     universes: tuple[str, ...]
+    symbols: tuple[str, ...] = ()   # fixed instrument list instead of universes (e.g. indices for 1-minute)
 
 
 SPECS = {
     "day": Spec("day", "candle_1d", 2000, 365 * 10, timedelta(days=10), ("NIFTY200", "FNO_UNDERLYINGS")),
     "5minute": Spec("5minute", "candle_5m", 100, 365, timedelta(days=3), ("FNO_UNDERLYINGS",)),
+    # Intraday research: indices only (Kite has no continuous intraday futures history).
+    "minute": Spec("minute", "candle_1m", 60, 365 * 12, timedelta(days=2), (),
+                   ("NIFTY 50", "NIFTY BANK", "SENSEX", "INDIA VIX")),
 }
 SPECS_TABLE = {k: v.table for k, v in SPECS.items()}
 
@@ -138,6 +143,15 @@ class Fetcher:
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
+def select_fixed(conn, symbols) -> list[tuple[int, str, str]]:
+    """(token, symbol, segment) for a fixed list of NSE cash/index symbols; calendar index first."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT instrument_token, tradingsymbol, segment FROM instrument "
+                    "WHERE active AND segment IN ('NSE', 'INDICES') AND tradingsymbol = ANY(%s)", (list(symbols),))
+        rows = sorted(cur.fetchall(), key=lambda r: r[1])
+    return sorted(rows, key=lambda r: r[1] != CALENDAR_SYMBOL)
+
+
 def select_instruments(conn, universes, symbols=None) -> list[tuple[int, str, str]]:
     """(token, symbol, segment) for active NSE cash/index instruments; calendar index first."""
     sql = """SELECT DISTINCT i.instrument_token, i.tradingsymbol, i.segment
@@ -177,12 +191,14 @@ def write_candles(conn, table: str, token: int, rows: list[tuple], replace_all: 
             cur.execute(f"DELETE FROM {table} WHERE instrument_token = %s", (token,))
         if not rows:
             return 0
-        cur.execute(f"CREATE TEMP TABLE IF NOT EXISTS stage_{table} (LIKE {table}) ON COMMIT DELETE ROWS")
-        with cur.copy(f"COPY stage_{table} (instrument_token, ts, open, high, low, close, volume, oi) FROM STDIN") as cp:
+        cols = "instrument_token, ts, open, high, low, close, volume, oi"
+        cur.execute(f"CREATE TEMP TABLE IF NOT EXISTS stage_{table} (LIKE {table} INCLUDING DEFAULTS) "
+                    "ON COMMIT DELETE ROWS")
+        with cur.copy(f"COPY stage_{table} ({cols}) FROM STDIN") as cp:
             for r in rows:
                 cp.write_row(r)
         cur.execute(
-            f"""INSERT INTO {table} SELECT * FROM stage_{table}
+            f"""INSERT INTO {table} ({cols}) SELECT {cols} FROM stage_{table}
                 ON CONFLICT (instrument_token, ts) DO UPDATE SET open = EXCLUDED.open, high = EXCLUDED.high,
                   low = EXCLUDED.low, close = EXCLUDED.close, volume = EXCLUDED.volume, oi = EXCLUDED.oi""")
         return cur.rowcount
@@ -358,7 +374,10 @@ def run_interval(conn, kite, spec: Spec, *, symbols=None, limit=None, now=None,
         conn.autocommit = True
     now = now or datetime.now(timezone.utc)
     default_start = datetime.combine(now.astimezone(IST).date() - timedelta(days=spec.default_days), time.min)
-    instruments = select_instruments(conn, spec.universes, symbols)
+    if spec.symbols:
+        instruments = select_fixed(conn, [x for x in spec.symbols if not symbols or x in symbols])
+    else:
+        instruments = select_instruments(conn, spec.universes, symbols)
     if limit:
         instruments = instruments[:limit]
     cal_token = instruments[0][0] if instruments and instruments[0][1] == CALENDAR_SYMBOL else None
@@ -387,7 +406,7 @@ def run_interval(conn, kite, spec: Spec, *, symbols=None, limit=None, now=None,
             if progress and (n % 25 == 0 or n == len(instruments)):
                 progress(f"[{spec.interval}] {n}/{len(instruments)} instruments, {res.candles} candles, "
                          f"{fetcher.requests} requests, {len(res.failures)} failures")
-        if cal_token:
+        if cal_token and spec.interval in ("day", "5minute"):   # 1-minute completeness: see services.intraday.data
             res.gap_records = recompute_gaps(conn, spec, instruments, cal_token)
         if res.failures:
             status = "PARTIAL"
@@ -409,7 +428,8 @@ def run_interval(conn, kite, spec: Spec, *, symbols=None, limit=None, now=None,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Backfill historical candles from Kite")
-    ap.add_argument("--interval", choices=["day", "5minute", "all"], default="all")
+    ap.add_argument("--interval", choices=["day", "5minute", "minute", "all"], default="all",
+                    help="'all' = day + 5minute; 'minute' = 1-minute index history for intraday research")
     ap.add_argument("--symbols", nargs="+", help="restrict to these tradingsymbols (NIFTY 50 is always added)")
     ap.add_argument("--limit", type=int, help="only the first N instruments (for trial runs)")
     ap.add_argument("--universes", nargs="+", help="override the universes to backfill, e.g. NSE_EQ_ALL")
