@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   macOS launch agent: starts the scheduler at login and restarts it if it stops.
+  First replace every /path/to/algo-trading below with the full path of your copy of this folder.
   Install (you run these; they change your login items):
     cp deploy/launchd/com.algotrading.scheduler.plist ~/Library/LaunchAgents/
     launchctl load ~/Library/LaunchAgents/com.algotrading.scheduler.plist
@@ -16,13 +17,13 @@
   <string>com.algotrading.scheduler</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/mayurpit/Algo-trading/.venv/bin/python</string>
+    <string>/path/to/algo-trading/.venv/bin/python</string>
     <string>-m</string>
     <string>services.scheduler.scheduler</string>
     <string>run</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/Users/mayurpit/Algo-trading</string>
+  <string>/path/to/algo-trading</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
@@ -37,8 +38,8 @@
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>StandardOutPath</key>
-  <string>/Users/mayurpit/Algo-trading/logs/scheduler/launchd.out.log</string>
+  <string>/path/to/algo-trading/logs/scheduler/launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/mayurpit/Algo-trading/logs/scheduler/launchd.err.log</string>
+  <string>/path/to/algo-trading/logs/scheduler/launchd.err.log</string>
 </dict>
 </plist>
