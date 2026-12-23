@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from services.feature_engine import indicators as ind
 from services.intraday.costs import FuturesCosts
 from shared.utils.settings import ROOT, database_url, load_env
@@ -376,6 +377,8 @@ def main() -> int:
     m["candidate_signals"] = len(cands)
     m["slippage_pct"] = slip
     m["variant"] = a.variant
+    lk = luck.check("intraday", f"vwap_{a.variant}", luck.daily_pnl(tr, days), ideas=1 if a.holdout else None)
+    m |= lk
     m["verdict"] = verdict(m) if not a.holdout else {
         "passed": m.get("expectancy_r", -1) > 0 and m.get("portfolio_return_pct", -1) > 0}
     label = f"{a.variant}_" + ("holdout" if a.holdout else f"dev_slip{slip:g}")
@@ -387,6 +390,7 @@ def main() -> int:
     if a.holdout:
         mark.write_text(f"run {datetime.now():%Y-%m-%d %H:%M}, results in {out}\n")
     print(json.dumps(m, indent=2, default=str))
+    print(luck.line(lk))
     print(f"-> {out}")
     return 0
 

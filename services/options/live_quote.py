@@ -10,12 +10,14 @@ from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from shared.broker.errors import BrokerAuthError
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
 def _default_getter():
-    from shared.broker.kite_client import get_kite
-    return get_kite()
+    from shared.broker.market import get_market
+    return get_market()
 
 
 class LiveQuotes:
@@ -40,7 +42,7 @@ class LiveQuotes:
             msg = str(exc)
             if self.fails == 1 or self.fails % 12 == 0:
                 self.log(f"{datetime.now(IST):%H:%M:%S} quote failed ({self.fails}x): {type(exc).__name__}: {msg[:120]}")
-            if any(w in msg.lower() for w in ("token", "api_key", "session")) or type(exc).__name__ == "KiteAuthError":
+            if any(w in msg.lower() for w in ("token", "api_key", "session")) or isinstance(exc, BrokerAuthError):
                 self.k = None                       # next try re-reads the saved token
             return None
         if self.fails:

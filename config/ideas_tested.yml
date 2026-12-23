@@ -1,0 +1,34 @@
+# Every trading idea backtested so far, for the luck check (services/backtester/luck.py).
+# The more ideas are tried, the better the best one looks by chance alone. ADD EVERY NEW IDEA HERE,
+# failures included, before running it; an idea missing from its family still counts as one more.
+# Not counted: settings picked by a walk-forward on earlier data only, slippage sensitivity runs, controls.
+swing:                               # daily bars, positions held for days to months
+  vcp_breakout: 1
+  H1_momentum: 1
+  H2_momentum_regime: 1
+  H3_vol_adjusted_momentum: 1
+  H4_low_volatility: 1
+  H5_momentum_regime_voltarget: 1
+  H6_momentum_lowvol_blend: 1
+  H7_blend_regime: 1
+  vcp_early_entry: 1
+  rsi2_pullback: 1
+  results_drift: 1
+  results_drift_hedged: 1
+intraday:                            # in and out the same day, plus index overnight
+  index_orb: 3                       # NIFTY, BANKNIFTY, SENSEX
+  vwap_cross: 1
+  vwap_score: 1
+  vwap_score6: 1
+  vwap_score7: 1
+  vwap_score7_15m: 1
+  orb_model: 1
+  mtbpm: 1
+  score7_live_rule_variants: 8       # 22 Dec 2026: movers filter, start times, 1R target, 15-min bars, list sizes
+  naturalgas_ema_and_mtbpm: 2
+  N1_noise_area: 2                   # NIFTY and BANKNIFTY
+  N2_last_half_hour: 2
+  N3_overnight: 2
+  N4_stocks_in_play: 1
+options:
+  direction_calls_and_puts: 4        # calls and puts, India and US

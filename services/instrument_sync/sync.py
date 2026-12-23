@@ -25,6 +25,7 @@ from typing import Iterable
 
 from zoneinfo import ZoneInfo
 
+from shared.broker.market import DEFAULT, claim_database
 from shared.utils.settings import ROOT
 
 
@@ -239,8 +240,8 @@ def sync_universe(conn, universe: str, tokens: set[int], today: date) -> dict:
 def run(exchanges=DEFAULT_EXCHANGES, dry_run: bool = False, kite=None, conn=None) -> dict:
     today = ist_today()
     if kite is None:
-        from shared.broker.kite_client import get_kite  # noqa: PLC0415
-        kite = get_kite()
+        from shared.broker.market import get_market  # noqa: PLC0415
+        kite = get_market()
     raw = []
     for ex in exchanges:
         raw.extend(kite.instruments(ex))
@@ -289,6 +290,7 @@ def run(exchanges=DEFAULT_EXCHANGES, dry_run: bool = False, kite=None, conn=None
         conn.commit()
         try:
             with conn.transaction():
+                claim_database(conn, getattr(kite, "broker", DEFAULT))
                 stats["instruments"] = upsert_instruments(conn, rows, exchanges, today)
                 stats["universe_FNO_UNDERLYINGS"] = sync_universe(conn, "FNO_UNDERLYINGS", set(fno.values()), today)
                 stats["universe_FNO_CONTRACTS"] = sync_universe(conn, "FNO_CONTRACTS", fno_contracts, today)

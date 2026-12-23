@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -25,6 +24,8 @@ from services.alerts.outbox import enqueue_text
 from services.scheduler.jobs import (
     IST, JOBS, SERVICES, Backoff, Job, Service, job_due, service_should_run, token_reminder_due,
 )
+from shared.broker.errors import BrokerSetupError
+from shared.broker.market import adapter, broker_name, login_ok
 from shared.utils.settings import ROOT
 
 LOG_DIR = ROOT / "logs" / "scheduler"
@@ -34,17 +35,6 @@ STABLE_AFTER_S = 300
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def kite_token_ok() -> bool:
-    try:
-        from shared.broker.kite_auth import TokenStore  # noqa: PLC0415
-        from shared.utils.settings import load_env  # noqa: PLC0415
-        load_env()
-        key = os.environ.get("KITE_API_KEY", "")
-        return bool(key) and key != "replace_me" and TokenStore(key).load_valid() is not None
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def run_command(cmd: tuple[str, ...], log_path: Path, timeout_s: int) -> int:
@@ -68,7 +58,7 @@ def spawn_process(cmd: tuple[str, ...], log_path: Path):
 
 
 class Scheduler:
-    def __init__(self, conn, *, runner=run_command, spawner=spawn_process, token_ok=kite_token_ok,
+    def __init__(self, conn, *, runner=run_command, spawner=spawn_process, token_ok=login_ok,
                  clock=utcnow, jobs=JOBS, services=SERVICES, background=True) -> None:
         self.conn, self.runner, self.spawner, self.token_ok, self.clock = conn, runner, spawner, token_ok, clock
         self.jobs, self.services, self.background = jobs, services, background
@@ -103,7 +93,7 @@ class Scheduler:
             if (job.name, today) not in self.skip_alerted:
                 self.skip_alerted.add((job.name, today))
                 self._critical("JOB_WAITING_FOR_KITE_LOGIN",
-                               f"{job.name} is waiting: Kite token invalid. Run .venv/bin/python scripts/kite_login.py")
+                               f"{job.name} is waiting: {adapter().LABEL} token invalid. Run {adapter().LOGIN_HELP}")
             return "WAITING"
         run_id = self._q("INSERT INTO sync_run (job, stats) VALUES (%s, %s) RETURNING id",
                          (f"sched:{job.name}", json.dumps({"day": str(today)})))[0][0]
@@ -183,9 +173,10 @@ class Scheduler:
         now = now or self.clock()
         if not self.token_ok() and token_reminder_due(now, self.last_token_reminder):
             self.last_token_reminder = now
-            enqueue_text(self.conn, "reminder", f"kite_login:{now.astimezone(IST):%Y%m%d%H%M}",
-                         "🔑 <b>Kite login needed</b> (the token expires at 06:00 IST).\n"
-                         "<code>.venv/bin/python scripts/kite_login.py</code>\n"
+            a = adapter()
+            enqueue_text(self.conn, "reminder", f"{broker_name()}_login:{now.astimezone(IST):%Y%m%d%H%M}",
+                         f"🔑 <b>{a.LABEL} login needed</b>{f' ({a.LOGIN_NOTE})' if a.LOGIN_NOTE else ''}.\n"
+                         f"<code>{a.LOGIN_HELP}</code>\n"
                          "Waiting jobs and the paper runner start once you've logged in.")
         started = None
         if not (self.worker and self.worker.is_alive()):
@@ -224,7 +215,7 @@ class Scheduler:
 
 def status(conn) -> None:
     now = utcnow()
-    print(f"Now {now.astimezone(IST):%a %d %b %H:%M} IST · Kite token: {'valid' if kite_token_ok() else 'INVALID'}")
+    print(f"Now {now.astimezone(IST):%a %d %b %H:%M} IST · {adapter().LABEL} token: {'valid' if login_ok() else 'INVALID'}")
     print("\nJobs:")
     with conn.cursor() as cur:
         for job in JOBS:
@@ -252,6 +243,11 @@ def main() -> int:
     import psycopg  # noqa: PLC0415
     from shared.utils.settings import database_url, load_env  # noqa: PLC0415
     load_env()
+    try:
+        adapter()
+    except BrokerSetupError as exc:
+        print(f"Not starting: {exc}", file=sys.stderr)
+        return 2
     with psycopg.connect(database_url(), autocommit=True) as conn:
         if args.cmd == "status":
             status(conn)

@@ -57,11 +57,60 @@ def moomoo_state() -> dict | None:
         b.close()
 
 
+DAY_COLS = ["day", "ledger", "trades", "open", "wins", "losses", "targets", "stops", "other_exits", "best",
+            "worst", "charges", "net_pnl", "notes"]
+DAY_SQL = """
+WITH t AS (
+  SELECT (entry_at AT TIME ZONE 'Asia/Kolkata')::date AS day,
+         CASE WHEN note LIKE 'auto score100:%%' THEN 'Stocks: automatic score 100'
+              WHEN note LIKE 'auto inplay:%%' THEN 'Stocks: in play (automatic)' ELSE 'Stocks: manual' END AS ledger,
+         tradingsymbol AS sym, status, exit_reason, fees, pnl
+  FROM equity_paper_trade WHERE entry_at IS NOT NULL
+  UNION ALL
+  SELECT trade_date, 'Options: rule-based (' || strategy || ')', option_symbol, status, exit_reason, fees, pnl
+  FROM strategy_paper_trade WHERE entry_at IS NOT NULL
+  UNION ALL
+  SELECT (entry_at AT TIME ZONE 'Asia/Kolkata')::date, 'Options: manual', tradingsymbol, status, exit_reason,
+         coalesce(entry_fees, 0) + coalesce(exit_fees, 0), pnl
+  FROM options_paper_trade WHERE entry_at IS NOT NULL
+  UNION ALL
+  SELECT (entry_at AT TIME ZONE 'Asia/Kolkata')::date, 'MCX futures: manual', tradingsymbol, status, exit_reason, fees, pnl
+  FROM mcx_paper_trade WHERE entry_at IS NOT NULL
+)
+SELECT day, ledger, count(*), count(*) FILTER (WHERE status = 'OPEN'),
+       count(*) FILTER (WHERE pnl > 0), count(*) FILTER (WHERE pnl <= 0),
+       count(*) FILTER (WHERE exit_reason = 'TARGET'), count(*) FILTER (WHERE exit_reason = 'STOP'),
+       count(*) FILTER (WHERE status = 'CLOSED' AND coalesce(exit_reason, '') NOT IN ('TARGET', 'STOP')),
+       (array_agg(sym || ' ' || round(pnl) ORDER BY pnl DESC) FILTER (WHERE pnl IS NOT NULL))[1],
+       (array_agg(sym || ' ' || round(pnl) ORDER BY pnl) FILTER (WHERE pnl IS NOT NULL))[1],
+       coalesce(sum(fees), 0), coalesce(sum(pnl), 0)
+FROM t WHERE status <> 'CANCELLED' AND day >= (SELECT max(day) FROM t) - 7
+GROUP BY day, ledger ORDER BY day DESC, ledger"""
+
+
+def day_summary() -> list[dict]:
+    """Closed-trade P&L by day and ledger (last ~week with trades), with a Total row per day."""
+    import psycopg
+    notes = yaml.safe_load(p.read_text()) if (p := ROOT / "config" / "desk_day_notes.yml").exists() else {}
+    notes = {str(k): v for k, v in (notes or {}).items()}
+    with psycopg.connect(database_url()) as conn:
+        rows = conn.execute(DAY_SQL).fetchall()
+    out: list[dict] = []
+    for d in sorted({r[0] for r in rows}, reverse=True):
+        part = [r for r in rows if r[0] == d]
+        for r in part:
+            out.append(dict(zip(DAY_COLS, [f"{d:%a %d %b}", *r[1:9], r[9] or "", r[10] or "", r2(r[11]), r2(r[12]), ""])))
+        tot = [sum(int(r[i]) for r in part) for i in range(2, 9)]
+        out.append(dict(zip(DAY_COLS, [f"{d:%a %d %b}", "Total", *tot, "", "", r2(sum(float(r[11]) for r in part)),
+                                       r2(sum(float(r[12]) for r in part)), notes.get(str(d), "")])))
+    return out
+
+
 def main() -> int:
     load_env()
     import psycopg
 
-    from shared.broker.kite_client import get_kite
+    from shared.broker.market import get_market
     OUT.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     as_of = now.astimezone(IST).strftime("%Y-%m-%d %H:%M IST")
@@ -91,7 +140,7 @@ def main() -> int:
                                  (entry_at AT TIME ZONE 'Asia/Kolkata'), target_price, stop_price, intraday,
                                  exit_price, (exit_at AT TIME ZONE 'Asia/Kolkata'), exit_reason, fees, pnl, status, side
                           FROM equity_paper_trade WHERE status <> 'CANCELLED' OR entry_at > now() - interval '2 days'
-                          ORDER BY group_id DESC, id LIMIT 50""").fetchall()
+                          ORDER BY group_id DESC, id LIMIT 150""").fetchall()
         conn.execute((ROOT / "sql" / "017_commodities.sql").read_text())
         conn.execute((ROOT / "sql" / "018_mcx_paper.sql").read_text())
         mcx = conn.execute("""SELECT id, group_id, tradingsymbol, side, lots, multiplier, entry_limit, entry_price,
@@ -134,7 +183,7 @@ def main() -> int:
                USING (instrument_token) WHERE i.exchange = 'NSE' AND i.tradingsymbol = ANY(%s)
                ORDER BY i.tradingsymbol, k.ts DESC""", (syms,)).fetchall()}
     try:
-        q = get_kite().quote([f"NSE:{s}" for s in syms]) if syms else {}
+        q = get_market().quote([f"NSE:{s}" for s in syms]) if syms else {}
         ltp |= {s: q[f"NSE:{s}"]["last_price"] for s in syms if f"NSE:{s}" in q}
     except Exception as exc:  # noqa: BLE001
         print(f"Kite prices unavailable ({type(exc).__name__}); India uses the last saved closes")
@@ -163,6 +212,30 @@ def main() -> int:
                      "to_trigger_pct": r2((float(lo) / px - 1) * 100) if px else None, "expires": str(exp)})
     write("paper_orders.csv", ["market", "id", "symbol", "status", "score", "trigger", "max_price", "stop", "qty",
                                "last_price", "to_trigger_pct", "expires"], orow)
+
+    # Closed VCP trades: entry and exit fills, charges and why it was sold
+    with psycopg.connect(database_url()) as conn:
+        vc = conn.execute("""
+            SELECT c.id, i.tradingsymbol, c.stop_price, en.filled_quantity, en.average_price,
+                   (en.updated_at AT TIME ZONE 'Asia/Kolkata')::date, ex.average_price,
+                   (ex.updated_at AT TIME ZONE 'Asia/Kolkata')::date,
+                   (SELECT detail->>'reason' FROM order_event WHERE entity = 'order' AND entity_id = ex.id
+                      AND detail ? 'reason' ORDER BY id LIMIT 1),
+                   (SELECT coalesce(sum(f.fees), 0) FROM execution_fill f WHERE f.order_id IN (en.id, ex.id))
+            FROM trade_candidate c JOIN instrument i USING (instrument_token)
+            JOIN broker_order en ON en.candidate_id = c.id AND en.purpose = 'ENTRY' AND en.state = 'FILLED'
+            JOIN broker_order ex ON ex.candidate_id = c.id AND ex.purpose = 'EXIT' AND ex.state = 'FILLED'
+            WHERE c.status = 'CLOSED' AND c.strategy LIKE 'vcp%%' ORDER BY ex.updated_at DESC""").fetchall()
+    why = {"STOP": "Stop-loss", "STOP_BREACHED": "Stop-loss", "CLOSE_BELOW_SMA50": "Closed below SMA50", "TIME_STOP": "Time stop", "MANUAL": "Manual"}
+    vrow = []
+    for cid, sym, stop, qty, ep, ed, xp, xd, reason, fee in vc:
+        gross = (float(xp) - float(ep)) * qty
+        vrow.append({"market": "India", "id": cid, "symbol": sym, "qty": qty, "entered": str(ed), "entry_price": r2(ep),
+                     "stop": r2(stop), "exited": str(xd), "exit_price": r2(xp), "exit_reason": why.get(reason, reason or "—"),
+                     "days_held": (xd - ed).days, "charges": r2(fee), "net_pnl": r2(gross - float(fee)),
+                     "pnl_pct": r2((float(xp) / float(ep) - 1) * 100)})
+    write("vcp_closed.csv", ["market", "id", "symbol", "qty", "entered", "entry_price", "stop", "exited", "exit_price",
+                             "exit_reason", "days_held", "charges", "net_pnl", "pnl_pct"], vrow)
 
     # Manual options paper trades (separate ledger; not part of the VCP account above)
     write("options_trades.csv", ["market", "id", "contract", "qty", "entry_price", "entered", "target", "stop",
@@ -197,7 +270,7 @@ def main() -> int:
     mltp: dict[str, float] = {}
     if live_mcx:
         try:
-            mq = get_kite().quote([f"MCX:{s}" for s in live_mcx])
+            mq = get_market().quote([f"MCX:{s}" for s in live_mcx])
             mltp = {s: float(mq[f"MCX:{s}"]["last_price"]) for s in live_mcx if f"MCX:{s}" in mq}
         except Exception as exc:  # noqa: BLE001
             print(f"MCX prices unavailable ({type(exc).__name__})")
@@ -294,6 +367,7 @@ def main() -> int:
              "scan_date": str(sd)} for s, n, sec, sc, el, fr, cl, pv, b52, sd in us]
     write("us_watchlist.csv", ["market", "symbol", "name", "sector", "score", "eligible", "failed_rules", "close",
                                "pivot", "below_52w_high_pct", "scan_date"], urow)
+    write("day_summary.csv", DAY_COLS, day_summary())
     print(f"Snapshot {as_of}: {len(prow)} positions, {len(orow)} orders; "
           f"US {len(uspos)} positions, {len(usplans)} plans, {len(urow)} scan rows -> {OUT.relative_to(ROOT)}")
     return 0

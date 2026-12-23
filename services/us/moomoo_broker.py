@@ -17,6 +17,9 @@ feed (services.us.moomoo_feed) watches prices and acts each poll during US hours
          session; the simulated position is closed at that same price, so the $10,000 account
          carries over. If a stop is hit first, the simulated position is just stopped out.
 A limit order that hasn't filled in ORDER_TIMEOUT is cancelled and may be retried next poll.
+An error when sending does NOT mean the order failed: Moomoo's library reports a lost reply the same
+way as a refusal. So the order stays PENDING (nothing else is sent for that stock) until Moomoo's own
+order lists show it, or until they have been read without it after ORDER_TIMEOUT.
 Budget: everything is sized and capped by the $10,000 account (config/us.yml), not by the
 ~$1M of virtual money Moomoo puts in its paper account.
 """
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
+from html import escape
 
 from services.alerts.outbox import enqueue_text
 from services.us import paper
@@ -71,10 +75,12 @@ class MoomooPaper:
         if ret != RET_OK and "already" not in str(d).lower():
             raise RuntimeError(str(d))
 
-    def orders(self) -> dict[str, dict]:
-        """Our orders only (remark algo:*), by remark -> {order_id, status, filled, avg}."""
+    def orders(self, past: bool = False) -> dict[str, dict]:
+        """Our orders only (remark algo:*), by remark -> {order_id, status, filled, avg}.
+        Moomoo's normal list holds TODAY's orders only; past=True reads the last 90 days instead."""
         from moomoo import RET_OK
-        ret, df = self.ctx.order_list_query(trd_env=self._env(), refresh_cache=True)
+        ret, df = (self.ctx.history_order_list_query(trd_env=self._env()) if past
+                   else self.ctx.order_list_query(trd_env=self._env(), refresh_cache=True))
         if ret != RET_OK:
             raise RuntimeError(str(df))
         return {r["remark"]: {"order_id": str(r["order_id"]), "status": str(r["order_status"]),
@@ -118,7 +124,7 @@ class MoomooPaper:
 
 
 DONE = {"FILLED_ALL": "FILLED", "CANCELLED_ALL": "CANCELLED", "CANCELLED_PART": "CANCELLED",
-        "FAILED": "FAILED", "DISABLED": "CANCELLED", "DELETED": "CANCELLED"}
+        "FAILED": "FAILED", "SUBMIT_FAILED": "FAILED", "DISABLED": "CANCELLED", "DELETED": "CANCELLED"}
 
 
 def _rows(conn, sql, params=()):
@@ -140,16 +146,19 @@ def _alert(conn, key: str, body: str) -> None:
 # ---------------------------------------------------------------------------
 def _place(conn, broker, purpose: str, symbol: str, side: str, qty: float, price: float, reason: str,
            candidate_id=None, position_id=None) -> None:
-    """Record first, then send: a crash in between is found again by its remark on the next sync."""
+    """Record first (committed: the connection is autocommit), then send. After a crash or an error the
+    order stays PENDING and sync() finds out from Moomoo whether it exists, by its remark."""
     oid = _exec(conn, """INSERT INTO us_broker_order (purpose, candidate_id, position_id, symbol, side, quantity,
                            limit_price, reason) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (purpose, candidate_id, position_id, symbol, side, qty, round(price, 2), reason))[0]
     try:
         mid = broker.place(symbol, side, qty, price, f"algo:{oid}")
     except RuntimeError as exc:
-        _exec(conn, "UPDATE us_broker_order SET status = 'FAILED', note = %s, updated_at = now() WHERE id = %s",
-              (str(exc)[:300], oid))
-        _alert(conn, f"us_order_failed:{oid}", f"⚠️ Moomoo paper order for {symbol} was refused: {str(exc)[:150]}")
+        _exec(conn, "UPDATE us_broker_order SET note = %s, updated_at = now() WHERE id = %s",
+              (f"not confirmed: {exc}"[:300], oid))
+        _alert(conn, f"us_order_unconfirmed:{oid}",
+               f"⚠️ Moomoo did not confirm the paper order to {side.lower()} {symbol}: {escape(str(exc)[:150])}. "
+               f"Checking whether it went through; nothing more is sent for {symbol} until that is known.")
         return
     _exec(conn, "UPDATE us_broker_order SET status = 'WORKING', moomoo_order_id = %s, updated_at = now() WHERE id = %s",
           (mid, oid))
@@ -202,14 +211,22 @@ def sync(conn, broker, cfg: paper.Config, now: datetime) -> None:
     live = _rows(conn, "SELECT * FROM us_broker_order WHERE status = ANY(%s) ORDER BY id", (list(LIVE),))
     if not live:
         return
-    seen = broker.orders()
+    seen, complete = broker.orders(), True
+    if any(f"algo:{o['id']}" not in seen for o in live):       # placed on an earlier day, or never arrived
+        try:
+            seen = {**broker.orders(past=True), **seen}
+        except RuntimeError as exc:                            # can't tell: absence proves nothing this time
+            complete = False
+            print(f"Moomoo order history unavailable: {exc}", flush=True)
     for o in live:
         o = paper._num(o)
         m = seen.get(f"algo:{o['id']}")
         if m is None:
-            if o["status"] == "PENDING" and now - o["placed_at"] > ORDER_TIMEOUT:   # never reached Moomoo
-                _exec(conn, "UPDATE us_broker_order SET status = 'FAILED', note = 'not found at Moomoo', "
-                            "updated_at = now() WHERE id = %s", (o["id"],))
+            if complete and o["status"] == "PENDING" and now - o["placed_at"] > ORDER_TIMEOUT:   # never reached Moomoo
+                _exec(conn, "UPDATE us_broker_order SET status = 'FAILED', updated_at = now(), "
+                            "note = left('not found at Moomoo; ' || coalesce(note, ''), 300) WHERE id = %s", (o["id"],))
+                _alert(conn, f"us_order_failed:{o['id']}", f"ℹ️ Checked: the order to {o['side'].lower()} {o['symbol']} "
+                                                           f"never reached Moomoo. It may be tried again.")
             continue
         final = DONE.get(m["status"])
         if final is None and now - o["placed_at"] > ORDER_TIMEOUT:
@@ -251,9 +268,12 @@ def entry_check(conn, cfg: paper.Config, k: dict, price: float) -> tuple[float, 
 
 
 def tick(conn, broker, cfg: paper.Config, quotes: dict[str, dict], now: datetime) -> None:
-    """One poll during US hours: sync fills, then stops, exits, moves and entries."""
-    with conn.transaction():
-        _exec(conn, "SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+    """One poll during US hours: sync fills, then stops, exits, moves and entries.
+    Not one big transaction: if a later step failed, that would undo the record of an order already sent."""
+    if not conn.autocommit:
+        raise ValueError("tick needs an autocommit connection, so that orders are saved before they are sent")
+    _exec(conn, "SELECT pg_advisory_lock(%s)", (LOCK,))
+    try:
         sync(conn, broker, cfg, now)
         busy = _busy(conn)
         for p in paper.open_positions(conn):
@@ -263,8 +283,9 @@ def tick(conn, broker, cfg: paper.Config, quotes: dict[str, dict], now: datetime
             last = q["last"]
             if p["broker"] == "sim":                           # still in the old simulation
                 if last <= p["stop_price"]:
-                    paper._close(conn, cfg, p, now.astimezone(paper.ET).date(), last, "STOP", (log := []))
-                    _alert(conn, f"us_simstop:{p['id']}", log[0] + " (old simulated position, not moved)")
+                    with conn.transaction():
+                        paper._close(conn, cfg, p, now.astimezone(paper.ET).date(), last, "STOP", (log := []))
+                        _alert(conn, f"us_simstop:{p['id']}", log[0] + " (old simulated position, not moved)")
                 else:
                     _place(conn, broker, "MOVE", p["symbol"], "BUY", p["quantity"], last * (1 + BUY_THROUGH),
                            "MOVE", position_id=p["id"])
@@ -282,10 +303,11 @@ def tick(conn, broker, cfg: paper.Config, quotes: dict[str, dict], now: datetime
                 continue
             last = q["last"]
             if last <= k["stop_price"]:
-                _exec(conn, "UPDATE us_candidate SET status = 'CANCELLED', reason = %s WHERE id = %s",
-                      ("price hit the stop before entry", k["id"]))
-                _alert(conn, f"us_cancel:{k['id']}", f"✖️ US{k['id']} {k['symbol']} cancelled: price ${last:,.2f} hit "
-                                                     f"the stop ${k['stop_price']:,.2f} before entry")
+                with conn.transaction():
+                    _exec(conn, "UPDATE us_candidate SET status = 'CANCELLED', reason = %s WHERE id = %s",
+                          ("price hit the stop before entry", k["id"]))
+                    _alert(conn, f"us_cancel:{k['id']}", f"✖️ US{k['id']} {k['symbol']} cancelled: price ${last:,.2f} hit "
+                                                         f"the stop ${k['stop_price']:,.2f} before entry")
             elif k["trigger_price"] <= last <= k["max_price"]:
                 qty, why = entry_check(conn, cfg, k, k["max_price"])
                 if qty:
@@ -294,3 +316,5 @@ def tick(conn, broker, cfg: paper.Config, quotes: dict[str, dict], now: datetime
                     day = now.astimezone(paper.ET).date()
                     _alert(conn, f"us_blocked:{k['id']}:{day}", f"⏸ {k['symbol']} reached its buy range but was not "
                                                                 f"bought: {why}")
+    finally:
+        _exec(conn, "SELECT pg_advisory_unlock(%s)", (LOCK,))

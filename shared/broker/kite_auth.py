@@ -20,12 +20,14 @@ from datetime import datetime, time, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+from shared.broker.errors import BrokerAuthError
+
 IST = ZoneInfo("Asia/Kolkata")
 KEYRING_SERVICE = "algo-trading.kite"
 LOGIN_URL = "https://kite.zerodha.com/connect/login?v=3&api_key={api_key}"
 
 
-class KiteAuthError(RuntimeError):
+class KiteAuthError(BrokerAuthError):
     pass
 
 
@@ -144,3 +146,20 @@ def exchange_request_token(api_key: str, api_secret: str, request_token: str, ki
         created_at=now,
         expires_at=next_expiry(now),
     )
+
+
+def check_with_kite(api_key: str, token: StoredToken, kite=None) -> str:
+    """Ask Zerodha whether a stored token still works: "OK", "REJECTED" or "UNKNOWN" (no answer).
+
+    The stored expiry only says when the token would lapse on its own; Zerodha can end the session
+    earlier (another API login for the same app, logout of all sessions), so ask before trusting it.
+    """
+    if kite is None:
+        from kiteconnect import KiteConnect  # noqa: PLC0415
+        kite = KiteConnect(api_key=api_key, timeout=10)
+    kite.set_access_token(token.access_token)
+    try:
+        kite.profile()
+        return "OK"
+    except Exception as exc:  # noqa: BLE001
+        return "REJECTED" if type(exc).__name__ in ("TokenException", "PermissionException") else "UNKNOWN"

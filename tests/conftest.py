@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 SQL_DIR = Path(__file__).parents[1] / "sql"
-SCHEMA_FILES = ("001_initial_schema.sql", "003_instrument_sync.sql", "004_backfill.sql", "005_scanner.sql", "006_execution.sql", "007_alerts.sql", "008_paper_runner.sql", "009_telegram_commands.sql", "010_us_market.sql", "011_us_paper.sql", "012_us_quotes.sql", "013_us_moomoo.sql", "014_options_paper.sql", "015_news.sql", "016_equity_paper.sql", "017_commodities.sql", "018_mcx_paper.sql", "019_strategy_paper.sql", "020_news_ai.sql")
+SCHEMA_FILES = ("001_initial_schema.sql", "003_instrument_sync.sql", "004_backfill.sql", "005_scanner.sql", "006_execution.sql", "007_alerts.sql", "008_paper_runner.sql", "009_telegram_commands.sql", "010_us_market.sql", "011_us_paper.sql", "012_us_quotes.sql", "013_us_moomoo.sql", "014_options_paper.sql", "015_news.sql", "016_equity_paper.sql", "017_commodities.sql", "018_mcx_paper.sql", "019_strategy_paper.sql", "020_news_ai.sql", "021_market_source.sql")
 
 
 @pytest.fixture

@@ -26,6 +26,9 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from shared.broker.errors import BrokerAuthError
+from shared.broker.market import adapter
+
 IST = ZoneInfo("Asia/Kolkata")
 CALENDAR_SYMBOL = "NIFTY 50"  # its trading days/bars define the expected calendar
 DAY_COMPLETE_AFTER = time(15, 45)  # IST; daily candle is final after the close + buffer
@@ -111,8 +114,8 @@ class FatalAuthError(RuntimeError):
 
 def _is_retryable(exc: Exception) -> bool:
     name = type(exc).__name__
-    if name in ("TokenException",):
-        raise FatalAuthError("Kite token rejected; run scripts/kite_login.py") from None
+    if name == "TokenException" or isinstance(exc, BrokerAuthError):
+        raise FatalAuthError(f"Login token rejected; log in again: {adapter().LOGIN_HELP}") from None
     if name in ("NetworkException", "DataException", "GeneralException", "ConnectionError",
                 "Timeout", "ReadTimeout", "ConnectTimeout", "ChunkedEncodingError"):
         return True
@@ -450,11 +453,11 @@ def main() -> int:
         return 0
 
     import psycopg  # noqa: PLC0415
-    from shared.broker.kite_client import get_kite  # noqa: PLC0415
+    from shared.broker.market import get_market  # noqa: PLC0415
     from shared.utils.settings import database_url  # noqa: PLC0415
 
     try:
-        kite = get_kite()
+        kite = get_market()
         intervals = ["day", "5minute"] if args.interval == "all" else [args.interval]
         exit_code = 0
         with psycopg.connect(database_url()) as conn:

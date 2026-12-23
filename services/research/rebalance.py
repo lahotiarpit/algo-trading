@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from services.backtester import metrics as met
 from services.backtester.costs import CostModel
 from services.backtester.data import Panel, load_panel
@@ -394,8 +395,9 @@ def main() -> int:
     ap.add_argument("--holdout", action="store_true", help="one-time holdout check of the config's `holdout` hypothesis")
     ap.add_argument("--selection-is-final", action="store_true", help="required with --holdout")
     args = ap.parse_args()
-    path = Path(args.config) if args.config else sorted((ROOT / "config").glob("research_round*.yml"),
-                                                         key=lambda q: int(q.stem.split("round")[-1]))[-1]
+    path = Path(args.config) if args.config else sorted(
+        (q for q in (ROOT / "config").glob("research_round*.yml") if "walk_forward" in yaml.safe_load(q.read_text())),
+        key=lambda q: int(q.stem.split("round")[-1]))[-1]           # round 3 has its own runner (round3.py)
     cfg = yaml.safe_load(path.read_text())
     print(f"Config: {path.name}")
 
@@ -428,6 +430,11 @@ def main() -> int:
         print(r["folds"].to_string(index=False))
 
     base = results[names[0]]["metrics"]
+    ew = results[names[0]]["equity"].pct_change()
+    lucks = {n: luck.check("swing", n, r["equity"].pct_change(), ew) for n, r in results.items()
+             if not n.startswith(("H0", "REF_"))}
+    for n, lk in lucks.items():
+        results[n]["metrics"] |= lk
     print("\n=== Stitched out-of-sample results (" + ", ".join(str(y) for y in results[names[0]]["years"]) + ")")
     hdr = f"{'Hypothesis':<26}{'CAGR%':>7}{'Sharpe':>8}{'MaxDD%':>8}{'Trades':>8}{'Turnover/yr':>12}  Passed  Yearly returns %"
     print(hdr)
@@ -446,6 +453,8 @@ def main() -> int:
         if isinstance(s["verdict"].get("passed"), bool) and not s["verdict"]["passed"]:
             failed = [k for k, v in s["verdict"].items() if k != "passed" and not v]
             print(f"  {name} failed: {', '.join(failed)}")
+    for n, lk in lucks.items():
+        print(f"  {n}: {luck.line(lk)}")
 
     if not args.no_mlflow:
         _log(cfg, results, summary)
@@ -498,6 +507,7 @@ def run_holdout(cfg: dict, fr: Frames, costs: CostModel, panel: Panel, args) -> 
     p0 = make_params(h0, {}, common)
     base = run_backtest(fr, get_scorer(fr, p0, cache), p0, costs, capital, h_start, h_end)
     m, mb = res["metrics"], base["metrics"]
+    m |= (lk := luck.check("swing", name, res["equity"].pct_change(), base["equity"].pct_change(), ideas=1))
     verdict = judge_holdout(m, mb, ho["pass_criteria"])
 
     print(f"\nHOLDOUT {h_start.date()} .. {h_end.date()} (never used before)")
@@ -509,6 +519,7 @@ def run_holdout(cfg: dict, fr: Frames, costs: CostModel, panel: Panel, args) -> 
           f"{mb.get('benchmark_max_drawdown_pct', 0):>8.1f}")
     for k, v in verdict.items():
         print(f"  {k}: {v}")
+    print(luck.line(lk))
 
     with mlflow.start_run(run_name=f"HOLDOUT {name}"), tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)

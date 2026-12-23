@@ -141,7 +141,7 @@ def test_supervisor_windows_crash_backoff_and_stop(sched):
     s.tick(morning)
     names = sorted(p.cmd[2] for p in spawner.procs)
     assert names == ["services.alerts.telegram", "services.commodities.watcher", "services.execution.paper_runner",
-                     "services.news.watcher",
+                     "services.intraday.in_play", "services.news.watcher", "services.options.strategy_paper",
                      "services.us.daily", "services.us.moomoo_feed"]
     runner_proc = next(p for p in spawner.procs if "paper_runner" in p.cmd[2])
     runner_proc.rc = 1                                           # crash
@@ -179,3 +179,13 @@ def test_singleton_lock_blocks_second_instance(test_db):
         acquire(b, "scheduler")                       # different service: fine
     with psycopg.connect(url, autocommit=True) as c:   # holder gone -> lock released
         acquire(c, "paper_runner")
+
+
+def test_strategy_paper_runs_weekdays_0755_to_2345():
+    svc = next(s for s in SERVICES if s.name == "strategy_paper")
+    assert svc.needs_token and svc.cmd[-1] == "services.options.strategy_paper"
+    thu = lambda h, m: datetime(2026, 12, 17, h, m, tzinfo=IST)
+    assert not service_should_run(svc, thu(7, 50))
+    assert service_should_run(svc, thu(12, 0)) and service_should_run(svc, thu(23, 40))
+    assert not service_should_run(svc, thu(23, 50))
+    assert not service_should_run(svc, datetime(2026, 12, 19, 12, 0, tzinfo=IST))   # Saturday

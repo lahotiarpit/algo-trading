@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS strategy_paper_trade (
     id               BIGSERIAL PRIMARY KEY,
     trade_date       DATE NOT NULL,
-    strategy         TEXT NOT NULL,            -- ema_cross | mtbpm
+    strategy         TEXT NOT NULL,            -- ema_cross | mtbpm | mtbpm_st (MTBPM + SuperTrend)
     signal_symbol    TEXT NOT NULL,            -- futures the rule runs on, e.g. NIFTY26DECFUT
     option_symbol    TEXT NOT NULL,            -- e.g. NIFTY26D2225700CE
     exchange         TEXT NOT NULL,

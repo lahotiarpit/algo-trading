@@ -1,0 +1,17 @@
+# Stocks in play: automatic PAPER trades (services.intraday.in_play), from 2026-12-23. Nothing goes to Zerodha.
+# Rules are the registered N4 rules in config/research_round3.yml. Backtest, 181 sessions to 22 Sep 2026: +0.017R a
+# trade after costs, t 0.8 = NOT proven; this is the forward test. Changing a rule here restarts that test.
+enabled: true
+universe: FNO_UNDERLYINGS
+top: 20                          # stocks with the highest first-candle volume vs their own usual
+min_rel_volume: 1.0
+baseline_sessions: 20            # usual volume = average 09:15 candle volume of this many sessions
+shortlist: 40                    # exact candles are fetched for this many (from one quote call at 09:20)
+min_stop_pct: 0.5                # stop = other side of the 09:15 candle, at least this far from the entry
+risk_rupees: 1000
+max_notional: 200000
+last_entry: "14:50"              # end of the 14:45 candle, as in the backtest
+square_off: "15:15"
+poll_seconds: 3                  # one Kite quote call for all stocks
+gap_seconds: 90                  # not watching for longer than this: triggers hit meanwhile count as missed
+request_gap_seconds: 0.4

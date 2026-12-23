@@ -172,8 +172,8 @@ def main() -> int:
             print(conn.execute("SELECT id, target_price, stop_price, status FROM options_paper_trade WHERE id=%s",
                                (a.id,)).fetchone())
             return 0
-        from shared.broker.kite_client import get_kite
-        k = get_kite()
+        from shared.broker.market import get_market
+        k = get_market()
         if a.cmd == "exit":
             sym = conn.execute("SELECT tradingsymbol FROM options_paper_trade WHERE id=%s AND status='OPEN'",
                                (a.id,)).fetchone()

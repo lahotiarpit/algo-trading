@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from services.backtester import metrics as met
 from services.backtester.costs import CostModel
 from services.backtester.data import load_panel
@@ -200,6 +201,7 @@ def main() -> int:
                          {"skip_days": 21, "keep_rank_multiple": 2.0, "min_history_days": 273},
                          cfg["walk_forward"], costs, cfg["initial_capital_inr"], cfg["start"], end, {})
     verdict = judge(r["metrics"], ew["metrics"], r["folds"], cfg["success_criteria"])
+    lk = luck.check("swing", "rsi2_pullback", r["equity"].pct_change(), ew["equity"].pct_change())
     tr = r["trades"]
     extra = {}
     if len(tr):
@@ -207,13 +209,14 @@ def main() -> int:
                  "exit_reasons": tr.exit_reason.value_counts().to_dict(),
                  "gross_avg_return_pct": round(float(((tr.exit_price / tr.entry_price - 1) * 100).mean()), 3),
                  "avg_costs_pct": round(float((tr.costs / (tr.entry_price * tr.qty) * 100).mean()), 3)}
-    summary = {"pullback": {**r["metrics"], **extra}, "equal_weight": ew["metrics"], "verdict": verdict,
+    summary = {"pullback": {**r["metrics"], **extra, **lk}, "equal_weight": ew["metrics"], "verdict": verdict,
                "years_pullback": r["years"], "years_equal_weight": ew["years"],
                "folds": r["folds"].to_dict("records")}
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
     tr.to_csv(out / "trades.csv", index=False)
     print(r["folds"].to_string(index=False))
     print(json.dumps(summary, indent=2, default=str))
+    print(luck.line(lk))
     print(f"-> {out}")
     return 0
 

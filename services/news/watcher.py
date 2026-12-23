@@ -152,8 +152,8 @@ class Watcher:
     def _kite(self, now: datetime):
         if self.kite is None and now >= self.kite_retry_at:
             try:
-                from shared.broker.kite_client import get_kite
-                self.kite = get_kite()
+                from shared.broker.market import get_market
+                self.kite = get_market()
             except Exception as exc:  # noqa: BLE001 - no token yet: news still works
                 self.errors["kite"] = type(exc).__name__
                 self.kite_retry_at = now + timedelta(minutes=5)

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from shared.utils.settings import ROOT, database_url, load_env
 
 HOLD, VOL_WINDOW, MIN_SIGNALS = 21, 60, 5
@@ -59,7 +60,10 @@ def summarise(R: pd.DataFrame, pick: pd.DataFrame) -> dict:
     v = x.to_numpy()
     v = v[~np.isnan(v)]
     h = len(daily) // 2
-    return {"trades": len(v), "days": len(daily), "mean%": daily.mean() * 100, "t": newey_west_t(daily.to_numpy()),
+    t = newey_west_t(daily.to_numpy())                    # allows for the overlapping 21-day holds
+    lk = luck.check("options", "direction_calls_and_puts", daily, t=t)
+    return {"trades": len(v), "days": len(daily), "mean%": daily.mean() * 100, "t": t,
+            "luck%": lk.get("luck_score_pct", float("nan")),
             "half1%": daily.iloc[:h].mean() * 100, "half2%": daily.iloc[h:].mean() * 100, "profit%": (v > 0).mean() * 100,
             "from": daily.index[0].date(), "to": daily.index[-1].date()}
 

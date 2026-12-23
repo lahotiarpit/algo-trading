@@ -1,0 +1,49 @@
+# Research round 3: four structurally different ideas. Written BEFORE any result was seen (2026-12-23).
+# Why these: every intraday rule tested so far entered stocks AFTER a move, with tight stops, and had no gross
+# edge; costs then made it negative. These use a different market (index), holding time, or stock filter.
+# Code: services/research/round3.py. Development runs may be repeated only to fix bugs.
+registered_on: 2026-12-23
+
+index_data:
+  table: candle_1m                 # NIFTY 50 and NIFTY BANK spot, as a proxy for the near-month future
+  start: 2015-01-09
+  holdout_from: 2025-12-04         # last 12 months untouched; ONE check, only after a pass, only if the user agrees
+  min_bars_per_day: 300
+  symbols: [NIFTY 50, NIFTY BANK]
+index_costs:                       # % of notional; today's rates applied to all years (would it work NOW?)
+  stt_sell_pct: 0.05               # futures, since 1 April 2026 (config/intraday.yml still says 0.02)
+  other_round_trip_pct: 0.0085     # exchange, SEBI, stamp, GST, and 2 x Rs 20 brokerage on about Rs 16 lakh
+  slippage_per_side_pct: {NIFTY 50: 0.01, NIFTY BANK: 0.015}
+  carry_pct_per_calendar_day: 0.0137  # overnight only: 5% a year futures premium paid by a long
+
+hypotheses:
+  N1_noise_area:                   # after Zarattini, Aziz, Barbon (2024) on SPY
+    sigma: average over the last 14 sessions of |price at this time / today's open - 1|
+    upper: max(open, previous close) x (1 + sigma)
+    lower: min(open, previous close) x (1 - sigma)
+    checks: every 30 minutes, 09:45 .. 14:45; act at the next minute's open
+    enter: long above upper, short below lower
+    exit: at a check, long when price < max(upper, session average price); mirror for short; else 15:15
+    note: the index has no volume, so the average of minute typical prices stands in for VWAP
+  N2_last_half_hour:               # after Gao et al. (2018) and Baltussen et al. (2021)
+    signal: sign of (14:54 close / previous close - 1)
+    trade: enter 14:55 open, exit 15:25 open, every day
+  N3_overnight:
+    trade: long at the 15:25 open, out at the next session's 09:20 open, every day
+  N4_stocks_in_play:               # after Zarattini, Barbon, Aziz (2024), 5-minute opening range
+    data: candle_5m, 218 F&O stocks, same development sessions as research_intraday_vwap.yml (its holdout stays shut)
+    pick: each day, the 20 stocks with the highest 09:15-bar volume / average 09:15 volume of 20 sessions, ratio >= 1
+    direction: long only if the 09:15 bar closed up, short only if it closed down
+    entry: stop order at that bar's high (long) or low (short), valid 09:20 to 14:45
+    stop: other side of the 09:15 bar, at least 0.5% away (the paper's 0.1 x ATR stop is too tight for Indian costs)
+    exit: stop or 15:15; no target
+    costs: Zerodha intraday equity charges, slippage 0.03% per fill, Rs 1000 risk, Rs 2 lakh cap
+
+pass_mark:                         # 7 results are judged, so the bar is higher than t >= 2
+  net_mean: "> 0"
+  t_stat: ">= 2.7"                 # index: per trade day; stocks: on daily totals (same-day trades move together)
+  both_halves_positive: true
+  index_years_positive: ">= 60%"
+  index_last_3_years_positive: true
+  still_positive_at_double_slippage: true
+# A pass earns the one-time holdout check and then paper trading. It is not proof.

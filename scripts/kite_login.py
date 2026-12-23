@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv  # noqa: E402
 
 from shared.broker.kite_auth import (  # noqa: E402
-    IST, KiteAuthError, TokenStore, exchange_request_token, login_url, mask, parse_redirect,
+    IST, KiteAuthError, TokenStore, check_with_kite, exchange_request_token, login_url, mask, parse_redirect,
 )
 
 CALLBACK_TIMEOUT_S = 300
@@ -112,15 +112,22 @@ def main() -> int:
             return 0
 
         existing = store.load()
+        usable = False
         if existing:
             state = "VALID" if existing.is_valid() else "EXPIRED"
+            if existing.is_valid():
+                check = check_with_kite(api_key, existing)
+                usable = check != "REJECTED"
+                state = {"OK": "VALID (Zerodha accepts it)",
+                         "REJECTED": "REJECTED by Zerodha (session ended early)",
+                         "UNKNOWN": "VALID by date (could not reach Zerodha to confirm)"}[check]
             print(f"Stored token for user {mask(existing.user_id)}: {state}, "
                   f"expires {existing.expires_at.astimezone(IST):%Y-%m-%d %H:%M} IST")
         else:
             print("No stored Kite token.")
         if args.status:
-            return 0 if existing and existing.is_valid() else 1
-        if existing and existing.is_valid() and not args.force:
+            return 0 if usable else 1
+        if usable and not args.force:
             print("Today's token is still valid; use --force to log in again.")
             return 0
 

@@ -17,6 +17,7 @@ class FakeBroker:
 
     def __init__(self):
         self.placed, self.cancelled, self.state = [], [], {}
+        self.past, self.history_down = {}, False
 
     def place(self, symbol, side, qty, price, remark):
         self.placed.append((symbol, side, qty, round(price, 2), remark))
@@ -29,8 +30,10 @@ class FakeBroker:
     def cancel(self, oid):
         self.cancelled.append(oid)
 
-    def orders(self):
-        return dict(self.state)
+    def orders(self, past=False):
+        if past and self.history_down:
+            raise RuntimeError("history timeout")
+        return dict(self.past if past else self.state)
 
 
 def qt(last):
@@ -188,3 +191,75 @@ def test_eod_flags_a_stop_the_feed_missed(us):  # noqa: F811
     bar(c, "ACME", d, 100, 101, 94, 96)
     paper.step(c, d, LIVE_CFG)
     assert q(c, "SELECT exit_next FROM us_position WHERE exit_date IS NULL")[0][0] == "STOP_MISSED"
+
+
+class LostReply(FakeBroker):
+    """The order may arrive (or not), but the reply never does: the library just reports an error."""
+    arrives = True
+
+    def place(self, *a):
+        super().place(*a)
+        if not self.arrives:
+            self.state.pop(a[-1])
+        raise RuntimeError("PacketErr.Timeout")
+
+
+def _orders(c):
+    return q(c, "SELECT status, note FROM us_broker_order ORDER BY id")
+
+
+def test_lost_reply_is_not_sent_twice_and_the_fill_is_booked(us):  # noqa: F811
+    c, br = us, LostReply()
+    approve(c)
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, NOW)
+    assert _orders(c)[0][0] == "PENDING"                              # unknown, not failed
+    br.fill(br.placed[0][4], br.placed[0][2], 101.2)
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.5)}, NOW)
+    assert len(br.placed) == 1 and _orders(c)[0][0] == "FILLED"
+    assert [p["entry_price"] for p in paper.open_positions(c)] == [101.2]
+
+
+def test_order_that_never_arrived_is_retried_only_after_checking(us):  # noqa: F811
+    c, br = us, LostReply()
+    br.arrives = False
+    approve(c)
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, NOW)
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, datetime.now(timezone.utc) + timedelta(minutes=1))
+    assert len(br.placed) == 1                                        # still checking
+    late = datetime.now(timezone.utc) + timedelta(minutes=4)
+    br.history_down = True
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, late)
+    assert len(br.placed) == 1 and _orders(c)[0][0] == "PENDING"      # history unreadable: proves nothing
+    br.history_down = False
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, late)
+    assert len(br.placed) == 2                                        # confirmed absent, so tried again
+    assert _orders(c)[0][0] == "FAILED" and "PacketErr.Timeout" in _orders(c)[0][1]
+
+
+def test_order_from_an_earlier_day_is_found_in_history(us):  # noqa: F811
+    c, br = us, LostReply()
+    approve(c)
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, NOW)
+    br.fill(br.placed[0][4], br.placed[0][2], 101.2)
+    br.past, br.state = br.state, {}                                  # next day: today's list is empty
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, datetime.now(timezone.utc) + timedelta(days=1))
+    assert len(br.placed) == 1 and len(paper.open_positions(c)) == 1
+
+
+def test_crash_after_sending_keeps_the_order_record(us):  # noqa: F811
+    c, br = us, FakeBroker()
+    approve(c)
+    real = br.place
+
+    def crash(*a):
+        real(*a)
+        raise KeyError("crashed after sending")
+    br.place = crash
+    with pytest.raises(KeyError):
+        mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, NOW)
+    assert _orders(c)[0][0] == "PENDING"
+    assert q(c, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = "
+             "(SELECT oid FROM pg_database WHERE datname = current_database())")[0][0] == 0         # lock released
+    br.place = real
+    mb.tick(c, br, LIVE_CFG, {"ACME": qt(101.0)}, NOW)
+    assert len(br.placed) == 1 and len(_orders(c)) == 1                 # found again, not re-sent

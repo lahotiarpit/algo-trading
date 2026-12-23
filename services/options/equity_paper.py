@@ -32,6 +32,7 @@ from shared.utils.settings import ROOT, database_url, load_env
 
 IST = ZoneInfo("Asia/Kolkata")
 POLL_S = 5
+GAP_S = 90          # a pause longer than this (Mac asleep, network down) means quotes were missed: replay the bars
 OPEN, CLOSE, SQUARE_OFF = time(9, 15), time(15, 30), "15:20"
 NOTE = "<i>Paper trade (simulated), not investment advice.</i>"
 
@@ -59,6 +60,60 @@ def exit_reason(ltp: float, target: float | None, stop: float | None, hhmm: str,
     if intraday and hhmm >= SQUARE_OFF:
         return "SQUARE_OFF"
     return None
+
+
+def replay_exit(bars: list[dict], target: float | None, stop: float | None, side: int, intraday: bool,
+                square_off: str) -> tuple[float, str, datetime] | None:
+    """First exit the rules would have taken on bars missed while not watching (5-minute bars, oldest first).
+
+    Pessimistic: a bar that touches both the stop and the target counts as the stop; a stop gapped through
+    fills at the bar's open. An intraday leg squares off at the open of the square-off bar of its entry day.
+    """
+    for b in bars:
+        o, hi, lo, at = float(b["open"]), float(b["high"]), float(b["low"]), b["date"]
+        if intraday and at.strftime("%H:%M") >= square_off:
+            return o, "SQUARE_OFF", at
+        adverse, favour = (lo, hi) if side > 0 else (hi, lo)
+        if stop is not None and (adverse - stop) * side <= 0:
+            return (min(o, stop) if side > 0 else max(o, stop)), "STOP", at
+        if target is not None and (favour - target) * side >= 0:
+            return (max(o, target) if side > 0 else min(o, target)), "TARGET", at
+    return None
+
+
+def missed_bars(k, token: int, since: datetime, until: datetime) -> list[dict]:
+    """5-minute bars from the one containing `since` up to `until`, for the entry session only."""
+    start = since.replace(minute=since.minute - since.minute % 5, second=0, microsecond=0)
+    end = min(until, datetime.combine(since.date(), CLOSE, IST))
+    if end <= start:
+        return []
+    return k.historical_data(token, start.replace(tzinfo=None), end.replace(tzinfo=None), "5minute")
+
+
+def settle_missed(conn, k, ids: list[int], since: datetime, now: datetime) -> int:
+    """Apply the exits the rules would have taken between `since` and `now`; returns legs closed.
+
+    Covers each session from `since` onwards (an intraday leg always ends in its entry session).
+    """
+    closed = 0
+    day = since
+    while day.date() <= now.date():
+        rows = conn.execute("SELECT id, instrument_token, target_price, stop_price, intraday, side "
+                            "FROM equity_paper_trade WHERE id = ANY(%s) AND status='OPEN' ORDER BY id",
+                            (ids,)).fetchall()
+        if not rows:
+            break
+        if day.weekday() < 5:
+            bars = missed_bars(k, rows[0][1], day, now)
+            for tid, _tok, tgt, stop, intra, side_s in rows:
+                hit = replay_exit(bars, float(tgt) if tgt is not None else None,
+                                  float(stop) if stop is not None else None,
+                                  -1 if side_s == "SHORT" else 1, intra, SQUARE_OFF)
+                if hit:
+                    close_leg(conn, tid, hit[0], hit[1], at=hit[2], late=True)
+                    closed += 1
+        day = datetime.combine(day.date() + timedelta(days=1), OPEN, IST)
+    return closed
 
 
 def split(qty: int, n: int) -> list[int]:
@@ -104,7 +159,7 @@ def buy(conn, k, a) -> list[int]:
                    stop_price, target_price, intraday, status, note, side)
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'PENDING',%s,%s) RETURNING id""",
             (gid, a.symbol, token, q, a.limit, a.stop, tgt, a.intraday,
-             f"manual: {verb} {a.symbol} at {a.limit}", side_s)).fetchone()[0]
+             getattr(a, "note", None) or f"manual: {verb} {a.symbol} at {a.limit}", side_s)).fetchone()[0]
         if gid is None:
             gid = tid
             conn.execute("UPDATE equity_paper_trade SET group_id = %s WHERE id = %s", (gid, tid))
@@ -136,26 +191,28 @@ def buy(conn, k, a) -> list[int]:
                  "WHERE id = ANY(%s) AND status='PENDING'", (px, ids))
     legs = " · ".join(f"#{i}: {q} → ₹{t}" for i, q, t in zip(ids, qtys, targets))
     msg = (f"✅ Paper {'SHORT SELL' if short else 'BUY'} <b>{a.symbol}</b>: {a.qty} @ ₹{px} · stop ₹{a.stop}\n{legs}"
-           f"\n{'Intraday: squares off 15:20' if a.intraday else 'Held overnight (not squared off)'}")
+           f"\n{f'Intraday: squares off {SQUARE_OFF}' if a.intraday else 'Held overnight (not squared off)'}")
     _alert(conn, f"eq_fill:{gid}", msg)
     print(f"{now_ist():%H:%M:%S} FILLED {side_s} {a.symbol} {a.qty} @ {px}: legs {ids}", flush=True)
     return ids
 
 
-def close_leg(conn, tid: int, price: float, reason: str) -> float:
+def close_leg(conn, tid: int, price: float, reason: str, at: datetime | None = None, late: bool = False) -> float:
+    """Close a leg at `price`; `at` backdates the exit (a missed exit settled later, `late` flags it)."""
     sym, qty, entry, entry_at, side_s = conn.execute(
         "SELECT tradingsymbol, qty, entry_price, entry_at, side FROM equity_paper_trade WHERE id=%s AND status='OPEN'",
         (tid,)).fetchone()
     entry, side = float(entry), (-1 if side_s == "SHORT" else 1)
-    same_day = entry_at.astimezone(IST).date() == now_ist().date()
+    same_day = entry_at.astimezone(IST).date() == (at or now_ist()).astimezone(IST).date()
     buy_v, sell_v = (entry * qty, price * qty) if side > 0 else (price * qty, entry * qty)
     f = fees(buy_v, sell_v, same_day)
     pnl = round((price - entry) * qty * side - f, 2)
-    conn.execute("""UPDATE equity_paper_trade SET exit_price=%s, exit_at=now(), fees=%s, exit_reason=%s, pnl=%s,
-                    status='CLOSED' WHERE id=%s AND status='OPEN'""", (price, f, reason, pnl, tid))
+    conn.execute("""UPDATE equity_paper_trade SET exit_price=%s, exit_at=coalesce(%s, now()), fees=%s, exit_reason=%s,
+                    pnl=%s, status='CLOSED' WHERE id=%s AND status='OPEN'""", (price, at, f, reason, pnl, tid))
+    when = f" at {at.astimezone(IST):%d %b %H:%M} (settled late: watcher was not running)" if late and at else ""
     _alert(conn, f"eq_exit:{tid}",
            f"{'🟢' if pnl >= 0 else '🔻'} Paper {'SELL' if side > 0 else 'BUY-BACK'} #{tid} <b>{sym}</b> ({reason.lower().replace('_', '-')}): "
-           f"{qty} @ ₹{price} · net P&amp;L ₹{pnl:,.2f} after charges")
+           f"{qty} @ ₹{price}{when} · net P&amp;L ₹{pnl:,.2f} after charges")
     print(f"{now_ist():%H:%M:%S} EXIT #{tid} {reason} at {price}: net {pnl}", flush=True)
     return pnl
 
@@ -165,6 +222,7 @@ def manage(conn, k, ids: list[int]) -> None:
     print(f"{now_ist():%H:%M:%S} managing {ids} {sym}", flush=True)
     feed = LiveQuotes(k)
     n = 0
+    seen = None                                          # last time the legs were checked against a price
     while True:
         rows = conn.execute("SELECT id, target_price, stop_price, intraday, side FROM equity_paper_trade "
                             "WHERE id = ANY(%s) AND status='OPEN' ORDER BY id", (ids,)).fetchall()
@@ -172,7 +230,20 @@ def manage(conn, k, ids: list[int]) -> None:
             print(f"{now_ist():%H:%M:%S} all legs closed; watcher stops", flush=True)
             return
         t = now_ist()
+        if seen is None or (t - seen).total_seconds() > GAP_S:     # started late, or slept: catch up first
+            since = seen or conn.execute("SELECT coalesce(min(entry_at), now()) FROM equity_paper_trade WHERE id = ANY(%s)",
+                                         (ids,)).fetchone()[0].astimezone(IST)
+            try:
+                if (t - since).total_seconds() > GAP_S and settle_missed(conn, feed.k or k, ids, since, t):
+                    continue
+                seen = t
+            except Exception as exc:  # noqa: BLE001 - no data yet (network, expired login): no live exits until it works
+                print(f"{t:%H:%M:%S} catch-up since {since:%d %b %H:%M} failed ({type(exc).__name__}); retrying",
+                      flush=True)
+                _time.sleep(60)
+                continue
         if not market_open(t):
+            seen = t
             _time.sleep(60)
             continue
         q = feed.get(f"NSE:{sym}")
@@ -180,6 +251,7 @@ def manage(conn, k, ids: list[int]) -> None:
             _time.sleep(feed.wait_s(POLL_S))
             continue
         ltp, bid, ask = q
+        seen = now_ist()
         for tid, tgt, stop, intra, side_s in rows:
             side = -1 if side_s == "SHORT" else 1
             why = exit_reason(ltp, float(tgt) if tgt is not None else None,
@@ -204,6 +276,8 @@ def main() -> int:
         b.add_argument("--targets", type=float, nargs="+")
         b.add_argument("--intraday", action="store_true")
         b.add_argument("--wait-min", type=float, default=240)
+        b.add_argument("--note")
+        b.add_argument("--square-off", help="intraday square-off time HH:MM (default 15:20)")
     s = sub.add_parser("set")
     s.add_argument("id", type=int)
     s.add_argument("--target", type=float)
@@ -212,6 +286,9 @@ def main() -> int:
     sub.add_parser("manage").add_argument("ids", type=int, nargs="+")
     sub.add_parser("list")
     a = ap.parse_args()
+    if getattr(a, "square_off", None):                   # e.g. automatic trades close at 15:15
+        global SQUARE_OFF
+        SQUARE_OFF = a.square_off
     load_env()
     import psycopg
     with psycopg.connect(database_url(), autocommit=True) as conn:
@@ -227,8 +304,8 @@ def main() -> int:
             print(conn.execute("SELECT id, target_price, stop_price, status FROM equity_paper_trade WHERE id=%s",
                                (a.id,)).fetchone())
             return 0
-        from shared.broker.kite_client import get_kite
-        k = get_kite()
+        from shared.broker.market import get_market
+        k = get_market()
         if a.cmd == "exit":
             row = conn.execute("SELECT tradingsymbol, side FROM equity_paper_trade WHERE id=%s AND status='OPEN'",
                                (a.id,)).fetchone()

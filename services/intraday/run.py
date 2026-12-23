@@ -22,6 +22,7 @@ from datetime import date, datetime
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from services.intraday import strategies
 from services.intraday.costs import FuturesCosts
 from services.intraday.data import build_sessions, load_minutes
@@ -109,6 +110,9 @@ def main() -> int:
         return 1
     result = IntradayBacktester(ecfg, FuturesCosts.from_dict(cfg["costs"])).run(run, strat)
     m = summarize(result, ecfg.capital_inr)
+    pnl = result.daily["equity"].diff().fillna(result.daily["equity"].iloc[0] - ecfg.capital_inr)
+    lk = luck.check("intraday", f"index_{strat.name}", pnl, ideas=1 if args.mode == "holdout" else None)
+    m |= lk
     params = {k: v for k, v in asdict(strat).items()}
     header = {"mode": args.mode, "strategy": strat.name, "params": params, "symbol": cfg["data"]["symbol"],
               "period": f"{run.first} .. {run.last}", "holdout_start": str(h_start),
@@ -127,6 +131,7 @@ def main() -> int:
         LEDGER.write_text(json.dumps(ledger, indent=2, default=str))
 
     print(json.dumps({**header, "metrics": m}, indent=2, default=str))
+    print("\n" + luck.line(lk))
     print(f"\nSaved to {out.relative_to(ROOT)}")
     return 0
 

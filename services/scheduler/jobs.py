@@ -61,6 +61,10 @@ SERVICES: tuple[Service, ...] = (
     Service("commodity_watch", (PY, "-m", "services.commodities.watcher")),  # MCX crude/gold/gas + news (alerts only)
     Service("score_alerts", (PY, "-m", "services.intraday.score_alerts"),  # stock score 100 -> Telegram (alerts only)
             start=time(9, 10), stop=time(15, 40), days="weekdays", needs_token=True),
+    Service("in_play", (PY, "-m", "services.intraday.in_play"),  # stocks in play: automatic PAPER trades
+            start=time(9, 5), stop=time(15, 40), days="weekdays", needs_token=True),
+    Service("strategy_paper", (PY, "-m", "services.options.strategy_paper"),  # rule-driven option paper trades
+            start=time(7, 55), stop=time(23, 45), days="weekdays", needs_token=True),  # (NIFTY, SENSEX, GOLDM, CRUDEOIL)
 )
 
 TOKEN_REMINDER_FROM, TOKEN_REMINDER_UNTIL = time(8, 30), time(15, 30)

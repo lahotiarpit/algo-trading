@@ -16,6 +16,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from services.backtester import luck
 from services.feature_engine import indicators as ind
 from services.intraday.vwap_stocks import (HOLDOUT_MARK, Cand, add_indicators, directional, load_bars, load_cfg,
                                            run_portfolio, summarize, supertrend_up, verdict)
@@ -245,6 +246,8 @@ def main() -> int:
     m["funnel"] = stats
     m["false_breakout_rate_pct"] = round(stats["false_breakouts"] / stats["breakouts"] * 100, 1) if stats["breakouts"] else None
     m["period"], m["slippage_pct"], m["candidates"] = f"{days[0]} .. {days[-1]}", slip, len(cands)
+    lk = luck.check("intraday", "orb_model", luck.daily_pnl(tr, days), ideas=1 if a.holdout else None)
+    m |= lk
     m["verdict"] = verdict(m) if not a.holdout else {
         "passed": m.get("expectancy_r", -1) > 0 and m.get("portfolio_return_pct", -1) > 0}
     out = ROOT / "logs" / "intraday" / f"{datetime.now():%Y%m%d-%H%M%S}_orb_model_{'holdout' if a.holdout else f'dev_slip{slip:g}'}"
@@ -255,6 +258,7 @@ def main() -> int:
     if a.holdout:
         mark.write_text(f"run {datetime.now():%Y-%m-%d %H:%M}, results in {out}\n")
     print(json.dumps(m, indent=2, default=str))
+    print(luck.line(lk))
     print(f"-> {out}")
     return 0
 

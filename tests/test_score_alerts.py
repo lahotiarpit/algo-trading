@@ -168,3 +168,106 @@ def test_trade_events_ignore_bars_before_entry():
     df = bars([DAY - timedelta(days=1), DAY])
     df = df[df.ts <= pd.Timestamp(2026, 12, 14, 11, 0)]
     assert sa.trade_events(t, df, sa.load_research_cfg()) == []
+
+
+AT = {"enabled": True, "qty": 100, "low_price": 200, "low_price_qty": 500, "stop_bars": 3, "min_stop_pct": 0.2,
+      "max_stop_pct": 1.5, "target_r": 2, "last_entry_bar": "14:40", "fill_slack_pct": 0.1, "wait_min": 3,
+      "max_trades_per_day": 20}
+
+
+def test_plan_trade_long_short_qty_and_stop_rules():
+    h = sa.Hit("A", 1, pd.Timestamp(2026, 12, 14, 10, 0), 300, None, 0, 60, 2, low_n=297.0, high_n=301.0)
+    p, why = sa.plan_trade(h, 300.0, AT)
+    assert why == "" and (p.qty, p.stop, p.target, p.limit) == (100, 297.0, 306.0, 300.3)
+    s = sa.Hit("B", -1, pd.Timestamp(2026, 12, 14, 10, 0), 150, None, 0, 30, 2, low_n=149.0, high_n=150.1)
+    p, _ = sa.plan_trade(s, 150.0, AT)                       # 0.07% stop widened to 0.2% = 0.30
+    assert (p.side, p.qty, p.stop, p.target, p.limit) == (-1, 500, 150.3, 149.4, 149.85)
+    assert sa.plan_trade(h, 310.0, AT)[0] is None            # 4.3% stop: too wide
+    assert "beyond" in sa.plan_trade(h, 296.0, AT)[1]        # already below the 3-bar low
+
+
+def test_auto_trade_on_fresh_hits_with_cutoff_and_busy_symbol(test_db, monkeypatch):
+    conn = test_db
+    conn.autocommit = True
+    stocks = {"GAIN": 1, "LOSE": 2}
+    monkeypatch.setattr(sa, "load_stocks", lambda c, u: stocks)
+    monkeypatch.setattr(sa, "scores7", fake_scores([0, 0, 0, 100], [0] * 66 + [100]))   # bear 100 on 14:45
+    days = [DAY - timedelta(days=d) for d in (3, 2, 1)] + [DAY]
+    k = FakeKite({t: bars(days) for t in stocks.values()}, {"GAIN": 0.1, "LOSE": -0.1})
+    w = sa.ScoreWatch(conn, {**CFG, "top_movers": 1, "auto_trade": AT}, kite_factory=lambda: k)
+    spawned = []
+    w.spawn = lambda p, wait, sq=None: spawned.append(p) or 1
+
+    w.poll(datetime(2026, 12, 14, 9, 35, 20))
+    assert [(p.symbol, p.side, p.qty, p.stop) for p in spawned] == [("GAIN", 1, 500, 99.8)]
+    w.poll(datetime(2026, 12, 14, 14, 50, 20))                # LOSE bear on 14:45: after the cut-off
+    assert len(spawned) == 1
+    skips = [r[0] for r in conn.execute("SELECT body FROM alert_outbox WHERE dedupe_key LIKE 'autoskip:%'")]
+    assert len(skips) == 1 and "LOSE" in skips[0] and "cut-off" in skips[0]
+
+    conn.execute("""INSERT INTO equity_paper_trade (tradingsymbol, instrument_token, qty, entry_limit, status, side)
+                    VALUES ('GAIN', 1, 100, 100, 'OPEN', 'LONG')""")
+    w2 = sa.ScoreWatch(conn, {**CFG, "top_movers": 1, "auto_trade": AT}, kite_factory=lambda: k)
+    w2.spawn = lambda p, wait, sq=None: spawned.append(p) or 1
+    w2.poll(datetime(2026, 12, 14, 9, 35, 20))
+    assert len(spawned) == 1                                  # GAIN already has an open trade
+
+
+def test_auto_trade_passes_square_off(test_db, monkeypatch):
+    conn = test_db
+    conn.autocommit = True
+    monkeypatch.setattr(sa, "load_stocks", lambda c, u: {"GAIN": 1})
+    monkeypatch.setattr(sa, "scores7", fake_scores([0, 0, 0, 100], []))
+    k = FakeKite({1: bars([DAY - timedelta(days=d) for d in (3, 2, 1)] + [DAY])}, {"GAIN": 0.1})
+    w = sa.ScoreWatch(conn, {**CFG, "top_movers": 1, "auto_trade": {**AT, "square_off": "15:15"}}, kite_factory=lambda: k)
+    got = []
+    w.spawn = lambda p, wait, sq=None: got.append(sq) or 1
+    w.poll(datetime(2026, 12, 14, 9, 35, 20))
+    assert got == ["15:15"]
+
+
+def test_plan_trade_fixed_risk_sizing():
+    at = {**AT, "risk_rupees": 1000}
+    h = sa.Hit("A", 1, pd.Timestamp(2026, 12, 14, 10, 0), 300, None, 0, 60, 2, low_n=297.0, high_n=301.0)
+    p, _ = sa.plan_trade(h, 300.0, at)                       # ₹3.00 risk a share -> 333 shares
+    assert (p.qty, p.stop, p.target) == (333, 297.0, 306.0)
+    s = sa.Hit("B", -1, pd.Timestamp(2026, 12, 14, 10, 0), 150, None, 0, 30, 2, low_n=149.0, high_n=150.1)
+    p, _ = sa.plan_trade(s, 150.0, at)                       # widened to ₹0.30 -> 3333 shares
+    assert p.qty == 3333
+    p, why = sa.plan_trade(h, 300.0, {**AT, "risk_rupees": 2})
+    assert p is None and "risk a trade" in why
+
+
+def test_plan_trade_position_cap():
+    at = {**AT, "risk_rupees": 1000, "max_notional": 200000}
+    s = sa.Hit("B", -1, pd.Timestamp(2026, 12, 14, 10, 0), 150, None, 0, 30, 2, low_n=149.0, high_n=150.1)
+    p, _ = sa.plan_trade(s, 150.0, at)                       # 3333 by risk, capped to 200000 / 150 = 1333
+    assert p.qty == 1333
+    h = sa.Hit("A", 1, pd.Timestamp(2026, 12, 14, 10, 0), 300, None, 0, 60, 2, low_n=297.0, high_n=301.0)
+    assert sa.plan_trade(h, 300.0, at)[0].qty == 333         # under the cap: unchanged
+    assert "position cap" in sa.plan_trade(h, 300.0, {**at, "max_notional": 100})[1]
+
+
+def test_to_bars_builds_15min_bars_and_drops_unfinished_ones():
+    b = bars([DAY], step=0.1)
+    part = b[b["ts"] < datetime(2026, 12, 14, 9, 40)]               # 09:15..09:35: one full 15-min bar + 2 parts
+    out = sa.to_bars(part, 15)
+    assert list(out["ts"]) == [pd.Timestamp("2026-12-14 09:15")]
+    r = out.iloc[0]
+    assert (r.open, r.close, r.volume) == (100.0, part.close.iloc[2], 3000.0)
+    assert r.high == part.high.iloc[:3].max() and r.low == part.low.iloc[:3].min()
+    assert sa.to_bars(part, 5) is part
+
+
+def test_watch_on_15min_bars_alerts_once_the_bar_has_closed(test_db, monkeypatch):
+    conn = test_db
+    conn.autocommit = True
+    monkeypatch.setattr(sa, "load_stocks", lambda c, u: {"GAIN": 1})
+    monkeypatch.setattr(sa, "scores7", fake_scores([0, 100], []))   # bull 100 on the 09:30-09:45 bar
+    k = FakeKite({1: bars([DAY - timedelta(days=d) for d in (2, 1, 0)])}, {"GAIN": 3.0})
+    w = sa.ScoreWatch(conn, {**CFG, "top_movers": 1, "bar_minutes": 15}, kite_factory=lambda: k)
+    assert w.poll(datetime(2026, 12, 14, 9, 40, 20)) == []           # 09:30 bar not finished yet
+    hits = w.poll(datetime(2026, 12, 14, 9, 45, 20))
+    assert [(h.symbol, h.bar) for h in hits] == [("GAIN", pd.Timestamp("2026-12-14 09:30"))]
+    body = conn.execute("SELECT body FROM alert_outbox WHERE kind = 'score_alert'").fetchone()[0]
+    assert "09:30 15-min bar" in body

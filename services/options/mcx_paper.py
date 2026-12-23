@@ -307,8 +307,8 @@ def main() -> int:
             print(conn.execute("SELECT id, side, target_price, stop_price, status FROM mcx_paper_trade WHERE id=%s",
                                (a.id,)).fetchone())
             return 0
-        from shared.broker.kite_client import get_kite
-        k = get_kite()
+        from shared.broker.market import get_market
+        k = get_market()
         if a.cmd == "check":
             side = _side(a.side)
             row = resolve(k, a.name, a.contract, now_ist().date())

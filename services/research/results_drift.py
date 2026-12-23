@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from services.backtester import luck
 from services.backtester import metrics as met
 from services.backtester.costs import CostModel
 from services.backtester.data import load_panel
@@ -271,6 +272,7 @@ def main() -> int:
                          {"skip_days": 21, "keep_rank_multiple": 2.0, "min_history_days": 273},
                          cfg["walk_forward"], costs, cfg["initial_capital_inr"], cfg["start"], end, {})
     verdict = judge(r["metrics"], ew["metrics"], r["folds"], cfg["success_criteria"])
+    lk = luck.check("swing", "results_drift_hedged" if a.hedged else "results_drift", r["equity"].pct_change(), ew["equity"].pct_change())
     tr = r["trades"]
     extra = {}
     if len(tr):
@@ -282,7 +284,7 @@ def main() -> int:
                  "worst_trade_pct": round(float(tr.return_pct.min()), 2)}
     summary = {"coverage": {"symbols_with_dates": int(dates_csv.symbol.nunique()), "events": int(len(ev)),
                             "events_in_window": int(((ev.date >= pd.Timestamp(cfg["start"])) & (ev.date <= end)).sum())},
-               "event_study": study, "drift": {**r["metrics"], **extra}, "equal_weight": ew["metrics"],
+               "event_study": study, "drift": {**r["metrics"], **extra, **lk}, "equal_weight": ew["metrics"],
                "verdict": verdict, "years_drift": r["years"], "years_equal_weight": ew["years"],
                "info_long_only": {**{k: info["long"]["metrics"].get(k) for k in ("cagr_pct", "sharpe", "max_drawdown_pct",
                                                                                "trade_count")}, "years": info["long"]["years"]},
@@ -295,6 +297,7 @@ def main() -> int:
     tr.to_csv(out / "trades.csv", index=False)
     ev.to_csv(out / "events.csv", index=False)
     print(json.dumps(summary, indent=2, default=str))
+    print(luck.line(lk))
     print(f"-> {out}")
     return 0
 

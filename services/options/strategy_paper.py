@@ -16,7 +16,7 @@ import argparse
 import json
 import time as _time
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -31,6 +31,7 @@ from shared.utils.settings import ROOT, database_url, load_env
 
 NOTE = "<i>Paper trade (simulated), not investment advice.</i>"
 MIN_STOP_PCT, MAX_STOP_PCT, TARGET_R = 0.2, 1.5, 2.0
+GAP_S = 90                   # longer than this without a price check (Mac asleep, network): replay the bars missed
 
 
 @dataclass(frozen=True)
@@ -44,13 +45,18 @@ class Inst:
     last_signal: str
     square_off: str
     multiplier: float        # rupees per premium point per Kite lot unit (MCX quotes per 10 g / per barrel)
+    supertrend: bool = False  # also require SuperTrend(10, 3) in the trade's direction
+    min_stop_pct: float = MIN_STOP_PCT
 
 
 INSTRUMENTS = [
-    Inst("GOLDM", "ema_cross", "MCX", "GOLDM", None, "09:00", "23:00", "23:30", 10),
+    # MCX: MTBPM + SuperTrend + 0.3% minimum stop from 2026-12-18 (about breakeven on all three in a Jul-Dec 2026
+    # backtest, not a proven edge); labelled mtbpm_st so its results stay apart from the earlier rules.
+    Inst("GOLDM", "mtbpm_st", "MCX", "GOLDM", None, "09:00", "23:00", "23:30", 10, True, 0.3),
     Inst("NIFTY", "mtbpm", "NFO", "NIFTY", "NSE:NIFTY 50", "09:15", "14:40", "15:15", 1),
     Inst("SENSEX", "mtbpm", "BFO", "SENSEX", "BSE:SENSEX", "09:15", "14:40", "15:15", 1),
-    Inst("CRUDEOIL", "mtbpm", "MCX", "CRUDEOIL", None, "09:00", "23:00", "23:30", 100),
+    Inst("CRUDEOIL", "mtbpm_st", "MCX", "CRUDEOIL", None, "09:00", "23:00", "23:30", 100, True, 0.3),
+    Inst("NATURALGAS", "mtbpm_st", "MCX", "NATURALGAS", None, "09:00", "23:00", "23:30", 1250, True, 0.3),
 ]
 
 
@@ -107,6 +113,8 @@ def mtbpm_frame(df5: pd.DataFrame, c: dict, inst: Inst) -> tuple[pd.DataFrame, p
     short = (win & (f.h_ema20 < f.h_ema50) & (f.h_ema20 < f.h_ema20_prev) & (f.h_close < f.h_ema20)
              & (f.q_high_max4 >= 0.999) & (f.q_close < f.q_ema20) & (f.q_rsi < 55)
              & (f.close < f.prev_low) & (f.clv <= 0.25) & vol & (f.close < f.vwap))
+    if inst.supertrend:
+        long, short = long & f.st_up, short & ~f.st_up
     return f, pd.Series(np.where(long, 1, np.where(short, -1, 0)), index=f.index)
 
 
@@ -115,7 +123,7 @@ def frame(df5, c, inst):
 
 
 def stop_for(f: pd.DataFrame, i: int, side: int, entry: float, inst: Inst) -> float | None:
-    """The rule's stop: 3-bar low/high (cross) or 1.5 x ATR (MTBPM); 0.2% minimum, wider than 1.5%: skip."""
+    """The rule's stop: 3-bar low/high (cross) or 1.5 x ATR (MTBPM); per-instrument minimum (0.2% or 0.3%), wider than 1.5%: skip."""
     if inst.strategy == "ema_cross":
         stop = f.low.iloc[i - 2:i + 1].min() if side > 0 else f.high.iloc[i - 2:i + 1].max()
     else:
@@ -123,8 +131,8 @@ def stop_for(f: pd.DataFrame, i: int, side: int, entry: float, inst: Inst) -> fl
     risk = (entry - stop) * side
     if risk <= 0:
         return None
-    if risk < entry * MIN_STOP_PCT / 100:
-        stop = entry - entry * MIN_STOP_PCT / 100 * side
+    if risk < entry * inst.min_stop_pct / 100:
+        stop = entry - entry * inst.min_stop_pct / 100 * side
     elif risk > entry * MAX_STOP_PCT / 100:
         return None
     return float(stop)
@@ -190,7 +198,7 @@ def enter(conn, k, feed: LiveQuotes, cons: Contracts, inst: Inst, fut: dict, f: 
     entry_ref = q[0]
     stop = stop_for(f, i, side, entry_ref, inst)
     if stop is None:
-        return f"skipped: stop outside {MIN_STOP_PCT}-{MAX_STOP_PCT}% or price already beyond it"
+        return f"skipped: stop outside {inst.min_stop_pct}-{MAX_STOP_PCT}% or price already beyond it"
     target = entry_ref + TARGET_R * (entry_ref - stop)
     expiry, _ = cons.option_chain(inst)
     if inst.ref_quote:
@@ -222,10 +230,25 @@ def enter(conn, k, feed: LiveQuotes, cons: Contracts, inst: Inst, fut: dict, f: 
     return f"ENTERED #{row[0]} {o['tradingsymbol']} @ {price}"
 
 
+def close_trade(conn, tid: int, ex: str, fs: str, os_: str, units, ep, fee_in, px: float, u: float, why: str,
+                at: datetime | None = None, late: bool = False) -> str:
+    fee_out = option_fees(ex, px * float(units), False)
+    fees = float(fee_in) + fee_out
+    pnl = round((px - float(ep)) * float(units) - fees, 2)
+    conn.execute("""UPDATE strategy_paper_trade SET exit_at = coalesce(%s, now()), exit_price = %s, underlying_exit = %s,
+                    exit_reason = %s, fees = %s, pnl = %s, status = 'CLOSED' WHERE id = %s AND status = 'OPEN'""",
+                 (at.replace(tzinfo=IST) if at else None, px, u, why, fees, pnl, tid))
+    when = f" at {at:%d %b %H:%M} (settled late: the runner was not checking prices)" if late else ""
+    _alert(conn, f"strat_out:{tid}", f"{'🟢' if pnl >= 0 else '🔻'} Paper exit #{tid} <b>{os_}</b> ({why.lower()}){when}: "
+                                     f"sold @ {px:,.2f} · {fs} {u:,.2f} · net P&amp;L ₹{pnl:,.2f}")
+    return f"EXIT #{tid} {os_} {why} @ {px}: {pnl}" + (" (late)" if late else "")
+
+
 def manage_open(conn, feed: LiveQuotes, now: datetime) -> list[str]:
     out = []
     rows = conn.execute("""SELECT id, exchange, signal_symbol, option_symbol, side, units, entry_price, stop, target, fees
-                           FROM strategy_paper_trade WHERE status = 'OPEN'""").fetchall()
+                           FROM strategy_paper_trade WHERE status = 'OPEN' AND trade_date = %s""",
+                        (now.date(),)).fetchall()            # earlier days' trades are settled from bars (settle_missed)
     for tid, ex, fs, os_, side, units, ep, stop, tgt, fee_in in rows:
         fq, oq = feed.get(f"{ex}:{fs}"), feed.get(f"{ex}:{os_}")
         if fq is None or oq is None:
@@ -239,16 +262,62 @@ def manage_open(conn, feed: LiveQuotes, now: datetime) -> list[str]:
             why = "SQUARE_OFF"
         if not why:
             continue
-        px = oq[1] or oq[0]                                   # best bid, else last traded
-        fee_out = option_fees(ex, px * float(units), False)
-        fees = float(fee_in) + fee_out
-        pnl = round((px - float(ep)) * float(units) - fees, 2)
-        conn.execute("""UPDATE strategy_paper_trade SET exit_at = now(), exit_price = %s, underlying_exit = %s,
-                        exit_reason = %s, fees = %s, pnl = %s, status = 'CLOSED' WHERE id = %s AND status = 'OPEN'""",
-                     (px, u, why, fees, pnl, tid))
-        _alert(conn, f"strat_out:{tid}", f"{'🟢' if pnl >= 0 else '🔻'} Paper exit #{tid} <b>{os_}</b> ({why.lower()}): "
-                                         f"sold @ {px:,.2f} · {fs} {u:,.2f} · net P&amp;L ₹{pnl:,.2f}")
-        out.append(f"EXIT #{tid} {os_} {why} @ {px}: {pnl}")
+        out.append(close_trade(conn, tid, ex, fs, os_, units, ep, fee_in, oq[1] or oq[0], u, why))   # best bid, else last
+    return out
+
+
+def _naive(t: datetime) -> datetime:
+    return t.astimezone(IST).replace(tzinfo=None) if t.tzinfo else t
+
+
+def replay_option_exit(fut_bars: list[dict], opt_bars: list[dict], stop: float, target: float, side: int,
+                       square_off: str) -> tuple[float, str, datetime, float] | None:
+    """The first exit the live runner would have taken, from 5-minute bars: (option price, reason, bar start, futures).
+
+    Same order as manage_open: square-off once its time comes, else the stop before the target when one futures bar
+    touches both. Priced pessimistically from the option's own bars: its low in a stop bar, its close in a target
+    bar, its open at square-off; with no option trade in that bar, its last price before it.
+    """
+    opt = {_naive(b["date"]): b for b in opt_bars}
+    for b in fut_bars:
+        at, hi, lo = _naive(b["date"]), float(b["high"]), float(b["low"])
+        adverse, favour = (lo, hi) if side > 0 else (hi, lo)
+        if at.strftime("%H:%M") >= square_off:
+            why, field, u = "SQUARE_OFF", "open", float(b["open"])
+        elif (adverse - stop) * side <= 0:
+            why, field, u = "STOP", "low", stop
+        elif (favour - target) * side >= 0:
+            why, field, u = "TARGET", "close", target
+        else:
+            continue
+        if at in opt:
+            return float(opt[at][field]), why, at, u
+        before = [t for t in opt if t < at]
+        return (float(opt[max(before)]["close"]), why, at, u) if before else None
+    return None
+
+
+def settle_missed(conn, k, since: datetime, now: datetime) -> list[str]:
+    """Close open trades whose stop, target or square-off came between `since` and `now` (IST, naive) while no price
+    was checked; each trade only within its own session."""
+    rows = conn.execute("""SELECT id, trade_date, exchange, signal_symbol, option_symbol, side, units, entry_price, stop,
+                                  target, fees, entry_at FROM strategy_paper_trade WHERE status = 'OPEN' ORDER BY id""").fetchall()
+    out = []
+    for tid, day, ex, fs, os_, side, units, ep, stop, tgt, fee_in, entry_at in rows:
+        inst = next(i for i in INSTRUMENTS if fs.startswith(i.name))
+        entered = _naive(entry_at)
+        start = max(since, entered).replace(second=0, microsecond=0)
+        start -= timedelta(minutes=start.minute % 5)
+        end = min(now, datetime.combine(day, dtime.fromisoformat(inst.square_off)) + timedelta(minutes=5))
+        if end <= start:
+            continue
+        toks = k.ltp([f"{ex}:{fs}", f"{ex}:{os_}"])
+        fut = k.historical_data(toks[f"{ex}:{fs}"]["instrument_token"], start, end, "5minute")
+        opt = k.historical_data(toks[f"{ex}:{os_}"]["instrument_token"], entered.replace(second=0, microsecond=0), end,
+                                "5minute")
+        hit = replay_option_exit(fut, opt, float(stop), float(tgt), 1 if side == "LONG" else -1, inst.square_off)
+        if hit:
+            out.append(close_trade(conn, tid, ex, fs, os_, units, ep, fee_in, hit[0], hit[3], hit[1], at=hit[2], late=True))
     return out
 
 
@@ -262,10 +331,24 @@ def run(conn, k) -> None:
     cons, feed = Contracts(k, today), LiveQuotes(k)
     futs = {i.key: cons.signal_future(i) for i in INSTRUMENTS}
     last_bar: dict[str, pd.Timestamp | None] = dict.fromkeys(futs)
+    seen = None                                  # last time open trades were checked against a price
     print(f"{now_ist():%H:%M:%S} strategy paper runner: " + ", ".join(f"{i.key} {i.strategy} on {futs[i.key]['tradingsymbol']}"
                                                                     for i in INSTRUMENTS), flush=True)
     while now_ist().strftime("%H:%M") < "23:45":
         now = now_ist()
+        if seen is None or (now - seen).total_seconds() > GAP_S:       # started late, or slept: catch up first
+            first = conn.execute("SELECT min(entry_at) FROM strategy_paper_trade WHERE status = 'OPEN'").fetchone()[0]
+            since = seen or (_naive(first) if first else now)
+            try:
+                if (now - since).total_seconds() > GAP_S:
+                    for line in settle_missed(conn, feed.k or k, since, now):
+                        print(f"{now:%H:%M:%S} {line}", flush=True)
+                seen = now
+            except Exception as exc:  # noqa: BLE001 - no data (network, expired login): no live exits until it works
+                print(f"{now:%H:%M:%S} catch-up since {since:%d %b %H:%M} failed ({type(exc).__name__}); retrying",
+                      flush=True)
+                _time.sleep(30)
+                continue
         for inst in INSTRUMENTS:
             if not in_session(inst, now):
                 continue
@@ -299,6 +382,8 @@ def run(conn, k) -> None:
                       flush=True)
         for line in manage_open(conn, feed, now):
             print(f"{now:%H:%M:%S} {line}", flush=True)
+        if feed.fails == 0:
+            seen = now
         conn.execute("INSERT INTO service_heartbeat (service, at, detail) VALUES ('strategy_paper', now(), %s) "
                      "ON CONFLICT (service) DO UPDATE SET at = EXCLUDED.at, detail = EXCLUDED.detail",
                      (json.dumps({"open": conn.execute("SELECT count(*) FROM strategy_paper_trade WHERE status='OPEN'").fetchone()[0],
@@ -327,9 +412,9 @@ def main() -> int:
     a = ap.parse_args()
     load_env()
     import psycopg
-    from shared.broker.kite_client import get_kite
+    from shared.broker.market import get_market
     from shared.utils.singleton import acquire
-    k = get_kite()
+    k = get_market()
     if a.replay:
         replay(k, date.fromisoformat(a.replay))
         return 0

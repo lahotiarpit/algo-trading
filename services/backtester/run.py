@@ -25,6 +25,7 @@ import pandas as pd
 import yaml
 
 from services.backtester import candidates as cand
+from services.backtester import luck
 from services.backtester import metrics as met
 from services.backtester.costs import CostModel
 from services.backtester.data import Panel, load_panel
@@ -247,6 +248,12 @@ def _print_metrics(m: dict) -> None:
             print(f"  {k:<28}{m[k]}")
 
 
+def _luck(ctx: Context, params: StrategyParams, equity: pd.Series, holdout: bool = False) -> dict:
+    bench = ctx.panel.bars[ctx.panel.bench_token]["close"].reindex(equity.index).ffill()
+    name = "vcp_early_entry" if params.entry_mode == "early" else "vcp_breakout"
+    return luck.check("swing", name, equity.pct_change(), bench.pct_change(), ideas=1 if holdout else None)
+
+
 def _parse_set(items) -> dict:
     out = {}
     for it in items or []:
@@ -282,6 +289,9 @@ def main() -> int:
         m = out["metrics"]
         print("\nStitched out-of-sample result:")
         _print_metrics(m)
+        if "equity" in out:
+            m |= (lk := _luck(ctx, params, out["equity"]))
+            print("\n" + luck.line(lk))
         if not args.no_mlflow and "equity" in out:
             rid = log_to_mlflow("walkforward", "walkforward", ctx,
                                 {"grid": json.dumps(ctx.bt["walk_forward"]["grid"]), **ctx.bt["walk_forward"]},
@@ -307,6 +317,8 @@ def main() -> int:
     res, m = run_one(ctx, params, start, end)
     print(f"\n{args.mode}: {start.date()} .. {end.date()}  params {asdict(params)}")
     _print_metrics(m)
+    m |= (lk := _luck(ctx, params, res.equity, args.mode == "holdout"))
+    print("\n" + luck.line(lk))
     print(f"  orders: {res.orders}")
     if len(res.trades):
         print("\n  Exit reasons:", res.trades["exit_reason"].value_counts().to_dict())

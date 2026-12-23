@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from shared.broker.kite_auth import (
-    KiteAuthError, StoredToken, TokenStore, checksum, exchange_request_token,
+    KiteAuthError, StoredToken, TokenStore, check_with_kite, checksum, exchange_request_token,
     login_url, mask, next_expiry, parse_redirect,
 )
 
@@ -92,3 +92,27 @@ def test_exchange_error_does_not_chain_details():
 
 def test_mask():
     assert mask("AB1234") == "**1234"
+
+
+def test_check_with_kite_tells_rejected_from_unreachable():
+    class TokenException(Exception):
+        pass
+
+    class FakeKite:
+        def __init__(self, exc=None):
+            self.exc, self.token = exc, None
+
+        def set_access_token(self, t):
+            self.token = t
+
+        def profile(self):
+            if self.exc:
+                raise self.exc
+            return {"user_id": "AB1234"}
+
+    now = datetime.now(timezone.utc)
+    tok = StoredToken("AT", "AB1234", now, next_expiry(now))
+    ok = FakeKite()
+    assert check_with_kite("key", tok, kite=ok) == "OK" and ok.token == "AT"
+    assert check_with_kite("key", tok, kite=FakeKite(TokenException("Incorrect access_token"))) == "REJECTED"
+    assert check_with_kite("key", tok, kite=FakeKite(ConnectionError("offline"))) == "UNKNOWN"

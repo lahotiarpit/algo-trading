@@ -1,14 +1,36 @@
 # Telegram alert when a stock's 7-indicator score (15V + 15E + 15R + 20M + 15A + 10Q + 10S, see
 # config/research_intraday_vwap.yml `score7`) first reaches 100, bullish or bearish, on a closed 5-minute bar.
-# Alerts only: nothing here places orders. The score7 rule LOST money after costs in the 2026-12-14 backtest.
+# The score7 rule LOST money after costs in the 2026-12-14 backtest. `auto_trade` (below) opens PAPER trades only.
 universe: FNO_UNDERLYINGS        # universe_member name (~224 F&O stocks)
 top_movers: 5                    # only the day's top N gainers (bull alerts) and top N losers (bear alerts)
-first_bar: "09:15"               # bar start times that may alert (09:15 bar closes 09:20)
-last_bar: "15:10"
-rule_last_bar: "14:40"           # the backtest's last entry bar; later alerts are marked as such
+bar_minutes: 15                  # signal bars (from 2026-12-22; was 5). 15-min backtest: -0.07R/trade vs -0.12R on 5-min, still a loss
+first_bar: "09:15"               # bar start times that may alert (with 15-min bars the 09:15 bar closes 09:30)
+last_bar: "15:00"
+rule_last_bar: "14:30"           # the backtest's last entry bar; later alerts are marked as such
 history_days: 45                 # calendar days of 5-minute history per stock, fetched once a day (20 sessions feed rel. volume)
 fresh_minutes: 15                # never alert a bar that closed longer ago than this (restarts, late data)
 poll_delay_seconds: 20           # wait after each 5-minute boundary for Kite to publish the bar
 request_gap_seconds: 0.36        # Kite historical API: 3 requests a second
 max_per_message: 25
 turn_level: 70                   # open paper trades: warn once when the opposite score reaches this
+
+# Automatic PAPER trades on each fresh score-100 hit (services.options.equity_paper; nothing goes to Zerodha).
+# Bull hit on a top gainer -> buy at the current price; bear hit on a top loser -> intraday short sell.
+# Stop = low (long) / high (short) of the last 3 bars up to the signal bar, widened to min_stop_pct,
+# skipped if wider than max_stop_pct; target = target_r x risk; squared off at `square_off`.
+auto_trade:
+  enabled: false                 # off from 2026-12-23: lost money (-0.07R a trade in backtest); replaced by config/in_play.yml
+  risk_rupees: 1000              # size = 1000 / stop distance, so every stop costs ~₹1,000 (from 2026-12-17)
+  max_notional: 200000           # but never more than ₹2 lakh of stock per trade (from 2026-12-18)
+  qty: 100                       # used only if risk_rupees is removed
+  low_price: 200                 # below this price...
+  low_price_qty: 500             # ...trade this many shares instead
+  stop_bars: 3                   # bars of `bar_minutes` (with 15-min bars: the last 45 minutes)
+  min_stop_pct: 0.2
+  max_stop_pct: 1.5
+  target_r: 2
+  last_entry_bar: "14:30"        # no new auto trades on later bars (15-min backtest cut-off)
+  fill_slack_pct: 0.1            # limit = price +/- 0.1% so it fills at the current offer/bid
+  wait_min: 3                    # cancel if not filled within this
+  max_trades_per_day: 20         # safety cap on auto trades a day
+  square_off: "15:15"            # auto trades close at this time (manual trades keep 15:20)

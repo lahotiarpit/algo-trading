@@ -324,8 +324,8 @@ def build(conn, kite=None) -> PaperRunner:
                        max_hold_days=int(bt["strategy"]["max_hold_days"]), max_daily_loss_pct=risk.max_daily_loss_pct)
     engine = ExecutionEngine(conn, PaperBroker(PaperConfig()), RiskEngine(risk), MarketState(), actor="paper_runner")
     if kite is None:
-        from shared.broker.kite_client import get_kite  # noqa: PLC0415
-        kite = get_kite()
+        from shared.broker.market import get_market  # noqa: PLC0415
+        kite = get_market()
     return PaperRunner(conn, engine, KiteQuotes(kite), cfg)
 
 
@@ -335,7 +335,8 @@ def main() -> int:
     ap.add_argument("--summary-test", action="store_true", help="queue a TEST daily summary for today; then exit")
     args = ap.parse_args()
     import psycopg  # noqa: PLC0415
-    from shared.broker.kite_auth import KiteAuthError  # noqa: PLC0415
+    from shared.broker.errors import BrokerAuthError  # noqa: PLC0415
+    from shared.broker.market import adapter  # noqa: PLC0415
     from shared.utils.settings import database_url, load_env  # noqa: PLC0415
     load_env()
     if os.environ.get("BROKER_MODE", "").strip().lower() != "paper":
@@ -344,10 +345,10 @@ def main() -> int:
     with psycopg.connect(database_url(), autocommit=True) as conn:
         try:
             runner = build(conn)
-        except KiteAuthError as exc:
+        except BrokerAuthError as exc:
             conn.execute("INSERT INTO risk_event (severity, rule_code, message, context) VALUES "
                          "('CRITICAL', 'KITE_TOKEN_INVALID', %s, '{}')",
-                         (f"{exc}. Run: .venv/bin/python scripts/kite_login.py",))
+                         (f"{exc}. Run: {adapter().LOGIN_HELP}",))
             print(f"ERROR: {exc}", file=sys.stderr)
             return 3
         if not args.check:
