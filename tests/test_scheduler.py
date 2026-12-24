@@ -141,7 +141,7 @@ def test_supervisor_windows_crash_backoff_and_stop(sched):
     s.tick(morning)
     names = sorted(p.cmd[2] for p in spawner.procs)
     assert names == ["services.alerts.telegram", "services.commodities.watcher", "services.execution.paper_runner",
-                     "services.intraday.in_play", "services.news.watcher", "services.options.strategy_paper",
+                     "services.news.watcher", "services.options.strategy_paper",
                      "services.us.daily", "services.us.moomoo_feed"]
     runner_proc = next(p for p in spawner.procs if "paper_runner" in p.cmd[2])
     runner_proc.rc = 1                                           # crash

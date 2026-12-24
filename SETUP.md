@@ -149,7 +149,7 @@ A new installation starts with paper trading switched off. When you're ready, se
 .venv/bin/python -m services.risk_engine.kill_switch status
 ```
 
-Read the settings in `config/risk.yml`, `config/in_play.yml` and `config/us.yml` before the first run: some strategies
+Read the settings in `config/risk.yml`, `config/score_alerts.yml` and `config/us.yml` before the first run: some strategies
 place paper trades by themselves. Then start everything, and leave the window open:
 
 ```bash

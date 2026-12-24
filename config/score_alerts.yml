@@ -19,7 +19,8 @@ turn_level: 70                   # open paper trades: warn once when the opposit
 # Stop = low (long) / high (short) of the last 3 bars up to the signal bar, widened to min_stop_pct,
 # skipped if wider than max_stop_pct; target = target_r x risk; squared off at `square_off`.
 auto_trade:
-  enabled: false                 # off from 2026-12-23: lost money (-0.07R a trade in backtest); replaced by config/in_play.yml
+  enabled: true                  # back on by the user's decision on 2026-12-23. It LOSES in backtest: -0.07R a trade on 15-min bars
+  from: 2026-12-24               # no auto trades before this date
   risk_rupees: 1000              # size = 1000 / stop distance, so every stop costs ~₹1,000 (from 2026-12-17)
   max_notional: 200000           # but never more than ₹2 lakh of stock per trade (from 2026-12-18)
   qty: 100                       # used only if risk_rupees is removed

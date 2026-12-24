@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from services.intraday import score_alerts as sa
 
@@ -271,3 +272,12 @@ def test_watch_on_15min_bars_alerts_once_the_bar_has_closed(test_db, monkeypatch
     assert [(h.symbol, h.bar) for h in hits] == [("GAIN", pd.Timestamp("2026-12-14 09:30"))]
     body = conn.execute("SELECT body FROM alert_outbox WHERE kind = 'score_alert'").fetchone()[0]
     assert "09:30 15-min bar" in body
+
+
+def test_auto_trade_waits_for_its_start_date(test_db):
+    """With a start date set, nothing trades before it: auto_trade returns before it looks at any hit."""
+    w = sa.ScoreWatch(test_db, {**CFG, "auto_trade": {**AT, "from": date(2026, 12, 24)}}, kite_factory=lambda: None)
+    boom = [object()]                                                   # touching this hit would raise
+    assert w.auto_trade(boom, datetime(2026, 12, 23, 10, 0)) == []
+    with pytest.raises(AttributeError):
+        w.auto_trade(boom, datetime(2026, 12, 24, 10, 0))

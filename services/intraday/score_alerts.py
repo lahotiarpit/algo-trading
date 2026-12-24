@@ -138,7 +138,6 @@ def open_trades(conn, day: date) -> list[Trade]:
                                   stop_price, target_price
                            FROM equity_paper_trade
                            WHERE status = 'OPEN' AND (entry_at AT TIME ZONE 'Asia/Kolkata')::date = %s
-                             AND coalesce(note, '') NOT LIKE 'auto inplay:%%'      -- not a score trade
                            ORDER BY coalesce(group_id, id), id""", (day,)).fetchall()
     return [Trade(int(r[0]), r[1], int(r[2]), -1 if r[3] == "SHORT" else 1, float(r[4]), pd.Timestamp(r[5]),
                   float(r[6]) if r[6] is not None else None, float(r[7]) if r[7] is not None else None) for r in rows]
@@ -390,7 +389,7 @@ class ScoreWatch:
     def auto_trade(self, hits: list[Hit], now: datetime) -> list[Plan]:
         """Open a paper trade for each fresh hit (see module docstring); skips are reported on Telegram."""
         at = self.cfg.get("auto_trade") or {}
-        if not at.get("enabled"):
+        if not at.get("enabled") or str(now.date()) < str(at.get("from", "")):
             return []
         day = now.date()
         busy = {r[0] for r in self.conn.execute(

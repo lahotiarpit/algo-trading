@@ -47,7 +47,7 @@ one file. The US side needs more changes. See "Connect another broker" in [CLAUD
 | Holding stocks after strong results | Smoother than owning the whole list equally, but a lower return: 13.4% against 18.1% a year |
 | Intraday indicator scores (VWAP, EMA, RSI and others) | Lost money in every version |
 | Index futures, intraday and overnight | Lost money |
-| Opening breakouts in unusually active stocks | Slightly positive, but too small to rule out luck. Now in a paper-trading test |
+| Opening breakouts in unusually active stocks | Slightly positive, but too small to rule out luck. Paper-traded for one day, then removed |
 
 The two yearly comparisons cover January 2021 to November 2025. The rules and pass marks for the research rounds are in
 `config/research_*.yml`, and every idea tried is counted in [config/ideas_tested.yml](config/ideas_tested.yml).
